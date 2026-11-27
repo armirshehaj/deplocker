@@ -11,7 +11,6 @@ class DeploymentStatus(StrEnum):
     # Pipeline steps, in order
     CLONING = "cloning"
     BUILDING = "building"
-    PUSHING = "pushing"  # To an image registry; optional
     DEPLOYING = "deploying"  # Starting the container
     HEALTH_CHECKING = "health_checking"
 

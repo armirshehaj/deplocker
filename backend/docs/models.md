@@ -235,9 +235,24 @@ Deleting an application deletes its deployments.
 One row per attempt to deploy an application.
 
 - `status` follows the steps of a deployment: `pending` → `cloning` →
-  `building` → `pushing` → `deploying` → `health_checking`, ending in
-  `success`, `failed` or `cancelled`. New deployments start as `pending`;
-  nothing moves them further until the deployment pipeline is implemented.
+  `building` → `deploying` → `health_checking`, ending in `success`, `failed`
+  or `cancelled`. New deployments start as `pending`; nothing moves them
+  further until the deployment pipeline is implemented. A state machine
+  decides which status may follow which:
+
+  | From | May move to |
+  | --- | --- |
+  | `pending` | `cloning`, `failed`, `cancelled` |
+  | `cloning` | `building`, `failed`, `cancelled` |
+  | `building` | `deploying`, `failed`, `cancelled` |
+  | `deploying` | `health_checking`, `failed`, `cancelled` |
+  | `health_checking` | `success`, `failed`, `cancelled` |
+  | `success`, `failed`, `cancelled` | nothing: these are final |
+
+  The model refuses any other change, comparing the new status with the one
+  loaded from the database. The status is also the row's version: an update
+  applies only if the row still holds the status the writer read, so no write
+  rests on a status another writer has since changed.
 - `started_at` and `completed_at` mark when the attempt began and ended.
 - `commit_hash` is the Git commit being deployed, and `commit_subject` the
   subject line of its message, so a deployment can be told apart from the

@@ -1,12 +1,13 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, func, inspect
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.core.database import Base
 from app.schemas.deployments import DeploymentStatus
+from app.utils.deployments.transitions import InvalidTransitionError, can_transition
 
 
 class DeploymentModel(Base):
@@ -18,8 +19,10 @@ class DeploymentModel(Base):
     application_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("applications.id"), index=True
     )
+    # Changes only by assignment on a loaded deployment, never by a bulk UPDATE,
+    # which would bypass both the state machine and the version check
     status: Mapped[DeploymentStatus] = mapped_column(
-        Enum(DeploymentStatus), nullable=False, default="pending"
+        Enum(DeploymentStatus), nullable=False, default=DeploymentStatus.PENDING
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), server_default=func.now()
@@ -45,3 +48,21 @@ class DeploymentModel(Base):
     __table_args__ = (
         Index("ix_deployments_app_started", "application_id", "started_at"),
     )
+
+    # The status is the row's version: an UPDATE or DELETE applies only while the
+    # row still holds the status this session read, and raises StaleDataError
+    # otherwise, so no write rests on an outdated status
+    __mapper_args__ = {"version_id_col": status, "version_id_generator": False}  # noqa: RUF012
+
+    @validates("status")
+    def validate_status(self, key: str, status: DeploymentStatus) -> DeploymentStatus:
+        """Refuses a status the state machine forbids after the one the database
+        holds, as this session last read or wrote it."""
+        # As the version, the status is loaded before any assignment. The history
+        # keeps it as unchanged, then as deleted once reassigned; a deployment not
+        # yet recorded has none.
+        history = inspect(self).attrs.status.history
+        recorded = next(iter(history.deleted or history.unchanged), None)
+        if not can_transition(recorded, status):
+            raise InvalidTransitionError(recorded, status)
+        return status
