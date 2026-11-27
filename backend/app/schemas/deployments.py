@@ -28,6 +28,9 @@ class DeploymentBase(BaseModel):
     completed_at: datetime | None = None
     commit_hash: str | None = None
     commit_subject: str | None = None
+    image_tag: str | None = None
+    container_id: str | None = None
+    error_message: str | None = None
 
 
 class DeploymentCreate(BaseModel):

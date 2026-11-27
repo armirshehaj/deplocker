@@ -61,6 +61,9 @@ erDiagram
     VARCHAR(40) commit_hash "nullable"
     TEXT commit_subject "nullable"
     DATETIME completed_at "nullable"
+    VARCHAR(64) container_id "nullable"
+    TEXT error_message "nullable"
+    VARCHAR(255) image_tag "nullable"
     INTEGER log_size "nullable"
     VARCHAR(255) log_uri "nullable"
     DATETIME started_at
@@ -239,6 +242,9 @@ One row per attempt to deploy an application.
 - `commit_hash` is the Git commit being deployed, and `commit_subject` the
   subject line of its message, so a deployment can be told apart from the
   others without looking it up in the repository.
+- `image_tag` is the image built from that commit, and `container_id` the
+  container started from that image. `error_message` says why the deployment
+  failed. All three stay empty until the deployment pipeline is implemented.
 - `log_uri` points to the deployment's log file, on local disk or in cloud
   storage, and `log_size` is that file's size in bytes. The log itself is not
   stored in the database.

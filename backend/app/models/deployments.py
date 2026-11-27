@@ -28,6 +28,13 @@ class DeploymentModel(Base):
     commit_hash: Mapped[str] = mapped_column(String(40), nullable=True)
     commit_subject: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # The image built from the commit, and the container started from it, whose
+    # Docker id is 64 hex characters
+    image_tag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    container_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # The log file, on local disk or in cloud storage such as S3 or GCS
     log_uri: Mapped[str] = mapped_column(String(255), nullable=True)
     log_size: Mapped[int] = mapped_column(nullable=True)  # In bytes
