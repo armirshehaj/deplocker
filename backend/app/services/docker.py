@@ -3,6 +3,7 @@ import contextlib
 import os
 import signal
 import tempfile
+import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -38,6 +39,11 @@ UNREACHABLE_STATUS = 900
 # waits out
 DAEMON_TIMEOUT_SECONDS = 60
 
+# How long the health check waits before it looks again at a container that does
+# not accept connections yet, and how long one attempt to connect may take
+HEALTH_CHECK_INTERVAL_SECONDS = 0.25
+CONNECT_TIMEOUT_SECONDS = 1
+
 
 class DockerError(Exception):
     """The Docker daemon could not carry out an operation."""
@@ -72,6 +78,10 @@ class ImageNotFoundError(DockerError):
 
 class ContainerNameTakenError(DockerError):
     """The application already has a container."""
+
+
+class ContainerNotServingError(DockerError):
+    """An application's container did not accept connections on its port."""
 
 
 @dataclass(frozen=True)
@@ -142,12 +152,14 @@ class DockerService:
         network: str = settings.DOCKER_NETWORK,
         build_timeout: float = settings.DOCKER_BUILD_TIMEOUT_SECONDS,
         stop_timeout: int = settings.DOCKER_STOP_TIMEOUT_SECONDS,
+        health_check_timeout: float = settings.DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS,
         daemon_timeout: float = DAEMON_TIMEOUT_SECONDS,
     ) -> None:
         self.client = client
         self.network = network
         self.build_timeout = build_timeout
         self.stop_timeout = stop_timeout
+        self.health_check_timeout = health_check_timeout
         self.daemon_timeout = daemon_timeout
 
     async def daemon_version(self) -> str:
@@ -320,6 +332,42 @@ class DockerService:
             return None
         return "".join(output).splitlines()
 
+    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
+        """Waits until an application's container accepts TCP connections on
+        `port`, reaching it by name on the deployed applications' network.
+
+        Raises ContainerNotServingError when the application has no container,
+        when the container has exited since it started, even if its restart
+        policy started it again, or when `health_check_timeout` seconds pass
+        first, with the last attempt's error. The time limit counts the attempts
+        alone: each call to the daemon has its own."""
+        name = container_name(application_id)
+        before_serving = f"before accepting connections on port {port}"
+        deadline = time.monotonic() + self.health_check_timeout
+        while True:
+            status = await self.container_status(application_id)
+            if status.state is ContainerState.MISSING:
+                raise ContainerNotServingError(f"Container {name} does not exist")
+            if status.state is not ContainerState.RUNNING:
+                raise ContainerNotServingError(
+                    f"Container {name} exited with code {status.exit_code} "
+                    f"{before_serving}"
+                )
+            # Started again by its restart policy, which clears the exit code
+            if status.restart_count > 0:
+                raise ContainerNotServingError(
+                    f"Container {name} exited and restarted {before_serving}"
+                )
+            error = await self._connection_error(name, port)
+            if error is None:
+                return
+            if time.monotonic() >= deadline:
+                raise ContainerNotServingError(
+                    f"Container {name} did not accept connections on port {port} "
+                    f"within {self.health_check_timeout:g}s: {error}"
+                )
+            await asyncio.sleep(HEALTH_CHECK_INTERVAL_SECONDS)
+
     def _container(self, application_id: uuid.UUID) -> DockerContainer:
         """An application's container, addressed by its name, which the daemon
         looks up on each call."""
@@ -384,6 +432,29 @@ class DockerService:
                 yield line.rstrip(b"\r").decode(errors="replace")
         if pending:
             yield pending.rstrip(b"\r").decode(errors="replace")
+
+    @staticmethod
+    async def _connection_error(host: str, port: int) -> str | None:
+        """Why an attempt to connect to `host` on `port` failed, such as
+        "Connection refused", or None when the connection opened, which is then
+        closed at once."""
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT_SECONDS):
+                _, writer = await asyncio.open_connection(host, port)
+        except TimeoutError:
+            return "Connection timed out"
+        except OSError as error:
+            # asyncio words a failure of the connection itself, such as a refusal,
+            # "Connect call failed"; its error number names it plainly
+            if error.errno is not None and error.errno > 0:
+                return os.strerror(error.errno)
+            # A name that does not resolve, among others
+            return error.strerror or str(error)
+        writer.close()
+        # A peer that resets the connection has still accepted it
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
+        return None
 
     async def _call[T](self, operation: Awaitable[T], grace: float = 0) -> T:
         """Awaits `operation` on the daemon, which has `daemon_timeout` seconds to

@@ -15,6 +15,7 @@ from app.core.conf import settings
 from app.services.docker import (
     APPLICATION_LABEL,
     ContainerNameTakenError,
+    ContainerNotServingError,
     ContainerState,
     ContainerStatus,
     DockerService,
@@ -49,6 +50,14 @@ CMD ["sh", "-c", "for i in $(seq 1 50); do echo line $i; done; sleep 300"]
 FAILS = """\
 FROM busybox:1.36
 CMD ["sh", "-c", "exit 3"]
+"""
+
+# A web server that exits once before it serves: its restart policy starts it
+# again, and the file its first run leaves makes the second one serve
+EXITS_ONCE_THEN_SERVES = """\
+FROM busybox:1.36
+RUN mkdir /www && echo hello from deplocker > /www/index.html
+CMD ["sh", "-c", "[ -e /ran ] && exec httpd -f -p 8000 -h /www; touch /ran; sleep 1; exit 3"]
 """
 
 # A process that ignores SIGTERM: a container's first process receives no signal
@@ -341,3 +350,113 @@ async def test_log_tail_without_a_container(
     docker: aiodocker.Docker, application_id: uuid.UUID
 ) -> None:
     assert await DockerService(docker).container_logs(application_id, 5) is None
+
+
+async def test_wait_for_a_container_that_serves(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    service = DockerService(docker)
+    container = await service.run_container(application_id, web_server, {}, LIMITS)
+
+    await service.wait_until_serving(application_id, 8000)
+
+    async with httpx.AsyncClient() as client:
+        page = await client.get(f"http://{container.name}:8000/")
+    assert page.text == "hello from deplocker\n"
+
+
+async def test_wait_for_a_container_that_exits(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker, health_check_timeout=30)
+    await service.run_container(application_id, await build(FAILS), {}, LIMITS)
+
+    started = time.monotonic()
+    with pytest.raises(
+        ContainerNotServingError,
+        match=f"Container {container_name(application_id)} exited",
+    ):
+        await service.wait_until_serving(application_id, 8000)
+
+    # At once, not after the timeout
+    assert time.monotonic() - started < 5
+
+
+async def test_wait_for_a_container_that_restarts_before_serving(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker)
+    await service.run_container(
+        application_id, await build(EXITS_ONCE_THEN_SERVES), {}, LIMITS
+    )
+    # Running again, as the restart policy started it
+    for _ in range(100):
+        status = await service.container_status(application_id)
+        if status.state is ContainerState.RUNNING and status.restart_count == 1:
+            break
+        await asyncio.sleep(0.1)
+
+    with pytest.raises(
+        ContainerNotServingError,
+        match="exited and restarted before accepting connections on port 8000",
+    ):
+        await service.wait_until_serving(application_id, 8000)
+
+
+async def test_wait_for_a_stopped_container(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker, stop_timeout=0)
+    await service.run_container(
+        application_id, await build(IGNORES_SIGTERM), {}, LIMITS
+    )
+    await service.stop_container(application_id)
+
+    with pytest.raises(
+        ContainerNotServingError,
+        match="exited with code 137 before accepting connections on port 8000",
+    ):
+        await service.wait_until_serving(application_id, 8000)
+
+
+async def test_wait_for_a_port_nothing_listens_on(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    service = DockerService(docker, health_check_timeout=1)
+    await service.run_container(application_id, web_server, {}, LIMITS)
+
+    started = time.monotonic()
+    with pytest.raises(
+        ContainerNotServingError,
+        match="did not accept connections on port 9000 within 1s: Connection refused",
+    ):
+        await service.wait_until_serving(application_id, 9000)
+
+    assert time.monotonic() - started >= 1
+
+
+async def test_wait_for_a_container_off_the_network(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    # On Docker's default network, which the tests' container has not joined
+    service = DockerService(docker, network="bridge", health_check_timeout=1)
+    await service.run_container(application_id, web_server, {}, LIMITS)
+
+    with pytest.raises(
+        ContainerNotServingError,
+        match="within 1s: Name or service not known",
+    ):
+        await service.wait_until_serving(application_id, 8000)
+
+
+async def test_wait_without_a_container(
+    docker: aiodocker.Docker, application_id: uuid.UUID
+) -> None:
+    with pytest.raises(ContainerNotServingError, match="does not exist"):
+        await DockerService(docker).wait_until_serving(application_id, 8000)

@@ -43,6 +43,17 @@ async def test_stop_waits_out_its_grace_period() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("silent_daemon")
+async def test_health_check_blames_a_daemon_that_never_answers() -> None:
+    with pytest.raises(DockerUnavailableError, match=r"no answer within 0\.5s"):
+        async with docker_client() as client:
+            service = DockerService(
+                client, health_check_timeout=0.5, daemon_timeout=0.5
+            )
+            await service.wait_until_serving(uuid.uuid4(), 8000)
+
+
+@pytest.mark.anyio
 async def test_output_lines_of_any_length() -> None:
     # Longer than the 64 KiB StreamReader.readline accepts
     long_line = "x" * 200_000

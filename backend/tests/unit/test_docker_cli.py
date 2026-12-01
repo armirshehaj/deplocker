@@ -17,6 +17,7 @@ from app.cli import app
         ["remove", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["status", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["logs", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
+        ["probe", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "--port", "8000"],
     ],
 )
 def test_command_without_a_daemon(command: list[str]) -> None:

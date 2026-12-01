@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     # How long a stopping container has to exit after SIGTERM before it is killed
     DOCKER_STOP_TIMEOUT_SECONDS: int = 10
 
+    # How long a container has to accept connections on its application's port
+    # before its health check fails
+    DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS: float = 60
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def FRONTEND_URL(self) -> str:

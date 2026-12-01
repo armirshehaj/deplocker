@@ -252,6 +252,39 @@ async def status(
 
 @app.command()
 @async_command
+async def probe(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+    port: Annotated[
+        int,
+        typer.Option(
+            "--port",
+            "-p",
+            min=1,
+            max=65535,
+            help="The port the container's application listens on.",
+        ),
+    ],
+    timeout: Annotated[
+        float,
+        typer.Option(min=0, help="Give up after this many seconds."),
+    ] = settings.DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS,
+) -> None:
+    """Wait until an application's container accepts connections on a port,
+    reaching it by name on the deployed applications' network."""
+    try:
+        async with docker_client() as client:
+            await DockerService(
+                client, health_check_timeout=timeout
+            ).wait_until_serving(application_id, port)
+    except DockerError as error:
+        typer.secho(str(error), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from error
+
+    typer.echo(f"{container_name(application_id)} accepts connections on port {port}")
+
+
+@app.command()
+@async_command
 async def logs(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
     lines: Annotated[
