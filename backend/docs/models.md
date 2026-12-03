@@ -212,7 +212,7 @@ Its configuration says where the code lives and how to run it:
 | `branch` | Branch to deploy | `main` |
 | `dockerfile_path` | Dockerfile that builds the image, relative to the repository root | `./Dockerfile` |
 | `port` | Port the application listens on inside its container | `8000` |
-| `env_vars` | Environment variables passed to the container | none |
+| `env_vars` | Environment variables passed to the container, each value text | none |
 | `desired_replicas` | Number of containers to run | `1` |
 
 `status` is one of `created` (the default), `deploying`, `running`,

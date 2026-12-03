@@ -1,6 +1,5 @@
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import aiodocker
@@ -186,7 +185,7 @@ async def application_factory(
     authenticated_client: AsyncClient, project_create_test: Response
 ) -> Callable[..., Awaitable[Response]]:
     async def create(
-        name: str, description: str, git_url: str, env_vars: dict[str, Any], domain: str
+        name: str, description: str, git_url: str, env_vars: dict[str, str], domain: str
     ) -> Response:
         created_project_id = project_create_test.json()["id"]
         payload = {
@@ -241,7 +240,7 @@ async def application_create_test(
             "POSTGRES_USER": "postgres",
             "POSTGRES_PASSWORD": "cebeda3044e47ac8eb20b0990353a0b87aa62e45d69f8f3b402bff6cd40dedcb",
             "POSTGRES_HOST": "postgres",
-            "POSTGRES_PORT": 5432,
+            "POSTGRES_PORT": "5432",
         },
         "domain": "deplocker-api.armir.dev",
     }

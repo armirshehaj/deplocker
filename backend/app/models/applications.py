@@ -41,7 +41,7 @@ class ApplicationModel(Base):
     )
 
     port: Mapped[int] = mapped_column(Integer, nullable=False, default=8000)
-    env_vars: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    env_vars: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
     # Unique across all applications, unlike name and slug: routing resolves a
     # request to its application by domain alone.
     domain: Mapped[str] = mapped_column(

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, NonNegativeInt
+from pydantic import BaseModel, NonNegativeInt, field_validator
 
 from app.utils.git.urls import RepositoryUrl
 from app.utils.text.slug_generator import SluggableName
@@ -25,7 +25,7 @@ class ApplicationBase(BaseModel):
     branch: str = "main"
     dockerfile_path: str = "./Dockerfile"
     port: NonNegativeInt = 8000
-    env_vars: dict
+    env_vars: dict[str, str]
     domain: str
     desired_replicas: int = 1
 
@@ -41,9 +41,20 @@ class ApplicationUpdate(BaseModel):
     branch: str | None = None
     dockerfile_path: str | None = None
     port: int | None = None
-    env_vars: dict | None = None
+    env_vars: dict[str, str] | None = None
     domain: str | None = None
     desired_replicas: int | None = None
+
+    @field_validator("env_vars")
+    @classmethod
+    def refuse_null_env_vars(
+        cls, env_vars: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        """Refuses null, which would be stored as JSON null in place of the
+        variables. Left out, the field keeps them; `{}` removes them all."""
+        if env_vars is None:
+            raise ValueError("env_vars cannot be null; send {} to remove them all")
+        return env_vars
 
 
 class ApplicationResponse(ApplicationCreate):

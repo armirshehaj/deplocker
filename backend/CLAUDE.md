@@ -71,7 +71,7 @@ Passkeys use discoverable credentials, so `POST /auth/passkeys/login` identifies
 
 ### Domain model
 
-`Project` → `Application` → `Deployment` → `DeploymentLogs` is the core ownership chain. Applications hold the Docker/Git config (git URL, branch, dockerfile path, port, env vars, domain). A `Deployment` tracks a single deploy lifecycle through states: `pending → cloning → building → deploying → health_checking → success/failed/cancelled`.
+`Project` → `Application` → `Deployment` → `DeploymentLogs` is the core ownership chain. Applications hold the Docker/Git config (git URL, branch, dockerfile path, port, env vars, domain). An environment variable's value is text, as a container receives it: request schemas type `env_vars` as `dict[str, str]`, so a value of any other JSON type is a 422, and so is an update that sets `env_vars` to null. A `Deployment` tracks a single deploy lifecycle through states: `pending → cloning → building → deploying → health_checking → success/failed/cancelled`.
 
 The deployment state machine (`app/utils/deployments/transitions.py`) says which status may follow which: each phase moves to the next one, to `failed` or to `cancelled`; `success`, `failed` and `cancelled` are final; a new deployment starts as `pending`. `DeploymentModel` checks every status assignment against it, from the status loaded from the database, and raises `InvalidTransitionError` on a forbidden one. The status is also the row's version column, so an update or delete made after another writer changed the status raises `StaleDataError`. Status is only ever assigned on a loaded deployment, never written with a bulk `UPDATE`, which would bypass both checks.
 
