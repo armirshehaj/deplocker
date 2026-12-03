@@ -226,7 +226,8 @@ the platform's settings, `DOCKER_MEMORY_LIMIT_MB` (512) and `DOCKER_CPU_LIMIT`
 tenant cannot raise its own.
 
 `container_id`, `image_tag` and `last_deployed_at` describe the running
-container. They stay empty until the deployment pipeline is implemented.
+container. They stay empty until the deployment pipeline records them, which it
+does not do yet.
 
 Deleting an application deletes its deployments.
 
@@ -236,9 +237,9 @@ One row per attempt to deploy an application.
 
 - `status` follows the steps of a deployment: `pending` → `cloning` →
   `building` → `deploying` → `health_checking`, ending in `success`, `failed`
-  or `cancelled`. New deployments start as `pending`; nothing moves them
-  further until the deployment pipeline is implemented. A state machine
-  decides which status may follow which:
+  or `cancelled`. New deployments start as `pending`, and the deployment
+  pipeline moves them through the steps, recording each as it starts. A state
+  machine decides which status may follow which:
 
   | From | May move to |
   | --- | --- |
@@ -258,8 +259,10 @@ One row per attempt to deploy an application.
   subject line of its message, so a deployment can be told apart from the
   others without looking it up in the repository.
 - `image_tag` is the image built from that commit, and `container_id` the
-  container started from that image. `error_message` says why the deployment
-  failed. All three stay empty until the deployment pipeline is implemented.
+  container started from that image. The pipeline records the commit and the
+  tag as the build starts, and the container once it starts. `error_message`
+  says why the deployment failed; it stays empty until the pipeline records
+  failures.
 - `log_uri` points to the deployment's log file, on local disk or in cloud
   storage, and `log_size` is that file's size in bytes. The log itself is not
   stored in the database.

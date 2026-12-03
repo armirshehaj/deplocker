@@ -8,7 +8,7 @@ import pytest
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.cache import redis
 from app.core.docker import docker_client
@@ -111,6 +111,48 @@ async def project_create_test(
     )
 
     return response
+
+
+@pytest.fixture()
+async def committed_application(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> ApplicationModel:
+    """An application, committed with the user, organization and project it
+    belongs to, so that separate sessions can each read it."""
+    async with committed_session_factory() as session:
+        owner = UserModel(
+            username="deployer",
+            email="deployer@deplocker.com",
+            full_name="Deployer",
+            password="not-a-real-hash",
+        )
+        session.add(owner)
+        await session.flush()
+
+        organization = OrganizationModel(
+            owner_id=owner.id, name="Deployers", slug="deployers"
+        )
+        project = ProjectModel(
+            organization=organization,
+            name="Shop",
+            slug="shop",
+            description="An online shop.",
+        )
+        application = ApplicationModel(
+            project=project,
+            name="Storefront",
+            slug="storefront",
+            description="The shop's website.",
+            git_url="https://github.com/deployer/storefront",
+            # Not the default, 8000, so a test can tell which port is used
+            port=3000,
+            env_vars={"GREETING": "hello", "WORKERS": "4"},
+            domain="storefront.deplocker.com",
+        )
+        session.add(application)
+        await session.commit()
+
+        return application
 
 
 @pytest.fixture()

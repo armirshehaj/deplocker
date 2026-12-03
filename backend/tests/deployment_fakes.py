@@ -1,0 +1,147 @@
+"""Stand-ins for the Git and Docker services, for tests of the deployment pipeline
+that need neither a repository nor a Docker daemon. A `Gate` holds them at the
+start of a phase, so a test can look at the deployment meanwhile, and `fail_at`
+has them fail in a phase with the error the real service raises there."""
+
+import asyncio
+import secrets
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.schemas.deployments import DeploymentStatus
+from app.services.docker import (
+    BuildError,
+    Container,
+    ContainerNameTakenError,
+    ContainerNotServingError,
+    DockerService,
+    Image,
+    ImageNotFoundError,
+    ResourceLimits,
+)
+from app.services.git import BranchNotFoundError, Commit, GitService
+from app.utils.docker.names import container_name
+
+# The commit every fake clone checks out
+COMMIT = Commit(
+    hash="9c1e4b7a2f8d3e6c5b0a9f8e7d6c5b4a3f2e1d0c",
+    subject="Serve the shop over HTTPS",
+)
+
+
+@dataclass
+class Gate:
+    """Holds the fake services at the start of `phase`, if any, until the test
+    opens it: `reached` is set once a service gets there, which then waits for
+    `opened`."""
+
+    phase: DeploymentStatus | None = None
+    reached: asyncio.Event = field(default_factory=asyncio.Event)
+    opened: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def enter(self, phase: DeploymentStatus) -> None:
+        if phase is self.phase:
+            self.reached.set()
+            await self.opened.wait()
+
+
+class FakeGitService(GitService):
+    """Clones nothing: writes a Dockerfile where the clone goes, and reports
+    `COMMIT` as checked out. It finds the Dockerfile as the real service does."""
+
+    def __init__(
+        self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
+    ) -> None:
+        super().__init__()
+        self.gate = gate or Gate()
+        self.fail_at = fail_at
+
+    async def clone_repository(
+        self, url: str, branch: str, destination: Path, depth: int = 1
+    ) -> Path:
+        await self.gate.enter(DeploymentStatus.CLONING)
+        if self.fail_at is DeploymentStatus.CLONING:
+            raise BranchNotFoundError(f"Branch '{branch}' not found in the repository")
+        destination.mkdir(parents=True)
+        (destination / "Dockerfile").write_text("FROM busybox:1.36\n")
+        return destination
+
+    async def read_head_commit(self, repository: Path) -> Commit:
+        return COMMIT
+
+
+@dataclass(frozen=True)
+class FakeContainer:
+    """A container the fake Docker service runs, with what it was started with."""
+
+    id: str
+    image: str
+    environment: dict[str, str]
+    limits: ResourceLimits
+
+
+class FakeDockerService(DockerService):
+    """Builds and runs nothing: records the images it builds, the containers it
+    runs by name, each of which serves at once, and the ports it probes them on.
+    It reaches no daemon."""
+
+    def __init__(
+        self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
+    ) -> None:
+        self.gate = gate or Gate()
+        self.fail_at = fail_at
+        self.images: list[str] = []
+        self.containers: dict[str, FakeContainer] = {}
+        self.probed_ports: list[int] = []
+
+    async def build_image(
+        self,
+        context: Path,
+        dockerfile: Path,
+        tag: str,
+        on_output: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Image:
+        await self.gate.enter(DeploymentStatus.BUILDING)
+        if self.fail_at is DeploymentStatus.BUILDING:
+            raise BuildError("Build failed with exit status 1", [])
+        self.images.append(tag)
+        return Image(tag=tag, id=f"sha256:{secrets.token_hex(32)}")
+
+    async def remove_container(self, application_id: uuid.UUID) -> bool:
+        await self.gate.enter(DeploymentStatus.DEPLOYING)
+        return self.containers.pop(container_name(application_id), None) is not None
+
+    async def run_container(
+        self,
+        application_id: uuid.UUID,
+        image: str,
+        environment: Mapping[str, str],
+        limits: ResourceLimits,
+    ) -> Container:
+        if self.fail_at is DeploymentStatus.DEPLOYING:
+            raise ImageNotFoundError(f"Image {image} does not exist")
+        name = container_name(application_id)
+        if name in self.containers:
+            raise ContainerNameTakenError(f"Container {name} already exists")
+        container = FakeContainer(
+            id=secrets.token_hex(32),
+            image=image,
+            environment=dict(environment),
+            limits=limits,
+        )
+        self.containers[name] = container
+        return Container(id=container.id, name=name)
+
+    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
+        await self.gate.enter(DeploymentStatus.HEALTH_CHECKING)
+        self.probed_ports.append(port)
+        name = container_name(application_id)
+        if self.fail_at is DeploymentStatus.HEALTH_CHECKING:
+            raise ContainerNotServingError(
+                f"Container {name} exited with code 1 before accepting connections "
+                f"on port {port}"
+            )
+        if name not in self.containers:
+            raise ContainerNotServingError(f"Container {name} does not exist")

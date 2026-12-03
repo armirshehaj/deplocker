@@ -1,0 +1,102 @@
+import asyncio
+import time
+import uuid
+from typing import Annotated
+
+import typer
+
+from app.core.docker import docker_client
+from app.models.applications import ApplicationModel
+from app.models.deployments import DeploymentModel
+from app.services.deployment import DeploymentService
+from app.services.deployment_pipeline import DeploymentPipeline
+from app.services.docker import DockerError, DockerService
+from app.services.git import GitError, GitService
+from app.utils.cli.commands import async_command
+from app.utils.cli.database import database_session_factory
+from app.utils.deployments.progress import follow_status
+
+app = typer.Typer(
+    help="Run the deployment pipeline and read deployments' records.",
+    no_args_is_help=True,
+)
+
+
+@app.command()
+@async_command
+async def run(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+) -> None:
+    """Deploy an application as the platform does, from a clone of its branch to
+    a container that serves it. Each new status shows as a client polling the
+    deployment's record sees it."""
+    async with database_session_factory() as session_factory:
+        async with session_factory() as session:
+            if await session.get(ApplicationModel, application_id) is None:
+                typer.secho(
+                    f"No application {application_id}", fg=typer.colors.RED, err=True
+                )
+                raise typer.Exit(1)
+            deployment = await DeploymentService(session).create_deployment(
+                application_id
+            )
+
+        started = time.perf_counter()
+        async with docker_client() as client:
+            pipeline = DeploymentPipeline(
+                session_factory, GitService(), DockerService(client)
+            )
+            execution = asyncio.create_task(pipeline.execute(deployment.id))
+            async for status in follow_status(
+                session_factory, deployment.id, execution
+            ):
+                typer.echo(status)
+            try:
+                await execution
+            except (GitError, DockerError) as error:
+                typer.secho(str(error), fg=typer.colors.RED, err=True)
+                raise typer.Exit(1) from error
+        elapsed = time.perf_counter() - started
+
+        async with session_factory() as session:
+            deployment = await session.get_one(DeploymentModel, deployment.id)
+
+    typer.echo()
+    typer.echo(f"Deployment  {deployment.id}")
+    typer.echo(f"Status      {deployment.status}")
+    typer.echo(f"Commit      {deployment.commit_hash}")
+    typer.echo(f"Image       {deployment.image_tag}")
+    typer.echo(f"Container   {deployment.container_id}")
+    typer.echo(f"Took        {elapsed:.1f}s")
+
+
+@app.command()
+@async_command
+async def show(
+    deployment_id: Annotated[uuid.UUID, typer.Argument(help="The deployment's id.")],
+) -> None:
+    """Show a deployment's record."""
+    async with (
+        database_session_factory() as session_factory,
+        session_factory() as session,
+    ):
+        deployment = await session.get(DeploymentModel, deployment_id)
+    if deployment is None:
+        typer.secho(f"No deployment {deployment_id}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+
+    typer.echo(f"Deployment  {deployment.id}")
+    typer.echo(f"Application {deployment.application_id}")
+    typer.echo(f"Status      {deployment.status}")
+    typer.echo(f"Started     {deployment.started_at:%Y-%m-%d %H:%M:%S}")
+    if deployment.completed_at is not None:
+        typer.echo(f"Completed   {deployment.completed_at:%Y-%m-%d %H:%M:%S}")
+    if deployment.commit_hash is not None:
+        typer.echo(f"Commit      {deployment.commit_hash}")
+        typer.echo(f"Subject     {deployment.commit_subject}")
+    if deployment.image_tag is not None:
+        typer.echo(f"Image       {deployment.image_tag}")
+    if deployment.container_id is not None:
+        typer.echo(f"Container   {deployment.container_id}")
+    if deployment.error_message is not None:
+        typer.echo(f"Error       {deployment.error_message}")

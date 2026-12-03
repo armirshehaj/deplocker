@@ -1,0 +1,116 @@
+import uuid
+
+import anyio
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from typer.testing import CliRunner, Result
+
+from app.cli import app
+from app.models import ApplicationModel
+from app.schemas.deployments import DeploymentStatus
+from app.utils.docker.names import container_name, image_tag
+from tests.database import TEST_DB_URL
+from tests.deployment_fakes import COMMIT, FakeDockerService, FakeGitService
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture(autouse=True)
+def command_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Points the commands at the test database, through an engine of their own:
+    its connections belong to the event loop of the command that opens them."""
+    engine = create_async_engine(TEST_DB_URL)
+    monkeypatch.setattr("app.utils.cli.database.async_engine", engine)
+    monkeypatch.setattr(
+        "app.utils.cli.database.async_session",
+        async_sessionmaker(engine, autoflush=False, expire_on_commit=False),
+    )
+
+
+def use_fakes(
+    monkeypatch: pytest.MonkeyPatch, git: FakeGitService, docker: FakeDockerService
+) -> None:
+    """Has the commands use `git` and `docker` in place of the real services."""
+    monkeypatch.setattr("app.cli.deployments.GitService", lambda: git)
+    monkeypatch.setattr("app.cli.deployments.DockerService", lambda client: docker)
+
+
+async def invoke(*arguments: str) -> Result:
+    """Runs a deplocker command in a thread: the command starts an event loop,
+    which cannot run inside the test's."""
+    return await anyio.to_thread.run_sync(lambda: CliRunner().invoke(app, arguments))
+
+
+async def test_run_and_show(
+    monkeypatch: pytest.MonkeyPatch, committed_application: ApplicationModel
+) -> None:
+    docker = FakeDockerService()
+    use_fakes(monkeypatch, FakeGitService(), docker)
+
+    result = await invoke("deployments", "run", str(committed_application.id))
+
+    assert result.exit_code == 0
+    statuses, summary = result.stdout.split("\n\n")
+    assert statuses.splitlines()[-1] == "success"
+    container = docker.containers[container_name(committed_application.id)]
+    deployment, *fields, took = summary.splitlines()
+    assert fields == [
+        "Status      success",
+        f"Commit      {COMMIT.hash}",
+        f"Image       {image_tag(committed_application.id, COMMIT.hash)}",
+        f"Container   {container.id}",
+    ]
+    assert took.startswith("Took")
+
+    result = await invoke("deployments", "show", deployment.split()[1])
+
+    assert result.exit_code == 0
+    assert f"Application {committed_application.id}" in result.stdout
+    assert "Status      success" in result.stdout
+    assert f"Subject     {COMMIT.subject}" in result.stdout
+
+
+# In each error, {image} stands for the tag of the image the deployment builds
+@pytest.mark.parametrize(
+    ("phase", "error"),
+    [
+        (DeploymentStatus.CLONING, "Branch 'main' not found in the repository"),
+        (DeploymentStatus.BUILDING, "Build failed with exit status 1"),
+        (DeploymentStatus.DEPLOYING, "Image {image} does not exist"),
+        (DeploymentStatus.HEALTH_CHECKING, "exited with code 1"),
+    ],
+)
+async def test_run_of_a_deployment_that_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    committed_application: ApplicationModel,
+    phase: DeploymentStatus,
+    error: str,
+) -> None:
+    use_fakes(
+        monkeypatch, FakeGitService(fail_at=phase), FakeDockerService(fail_at=phase)
+    )
+
+    result = await invoke("deployments", "run", str(committed_application.id))
+
+    assert result.exit_code == 1
+    image = image_tag(committed_application.id, COMMIT.hash)
+    assert error.format(image=image) in result.stderr
+    assert "Deployment" not in result.stdout
+
+
+async def test_run_of_an_application_that_does_not_exist() -> None:
+    application_id = uuid.uuid4()
+
+    result = await invoke("deployments", "run", str(application_id))
+
+    assert result.exit_code == 1
+    assert f"No application {application_id}" in result.stderr
+
+
+async def test_show_of_a_deployment_that_does_not_exist() -> None:
+    deployment_id = uuid.uuid4()
+
+    result = await invoke("deployments", "show", str(deployment_id))
+
+    assert result.exit_code == 1
+    assert f"No deployment {deployment_id}" in result.stderr
