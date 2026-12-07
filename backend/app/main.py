@@ -17,28 +17,38 @@ from app.routers import (
     orgs_router,
     projects_router,
 )
+from app.services.deployment_pipeline import DeploymentPipeline
+from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
+from app.services.git import GitService
 
 setup_logging()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    from .core.database import async_engine
+async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, DeploymentRunner], None]:
+    from .core.database import async_engine, async_session
 
     logger.info("Application starting up...")
 
     await ensure_schema_is_current(async_engine)
 
-    # Refuses to start without the Docker daemon, or the network the deployed
-    # applications join
     async with docker_client() as client:
         docker = DockerService(client)
+        # Refuses to start without the Docker daemon, or the network the deployed
+        # applications join
         logger.info("Docker daemon %s is reachable", await docker.daemon_version())
         await docker.ensure_network()
 
-    yield
+        runner = DeploymentRunner(
+            DeploymentPipeline(async_session, GitService(), docker)
+        )
+        # Requests read it from their state, through get_deployment_runner
+        yield {"deployment_runner": runner}
+
+        # Before the Docker client and the database connections close
+        await runner.shutdown()
 
     await async_engine.dispose()
     await redis.client.aclose()

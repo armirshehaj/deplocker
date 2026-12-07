@@ -20,8 +20,9 @@ class DeploymentStatus(StrEnum):
     CANCELLED = "cancelled"  # By the user
 
 
-class DeploymentBase(BaseModel):
+class DeploymentResponse(BaseModel):
     id: uuid.UUID
+    application_id: uuid.UUID
     status: DeploymentStatus
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -30,11 +31,3 @@ class DeploymentBase(BaseModel):
     image_tag: str | None = None
     container_id: str | None = None
     error_message: str | None = None
-
-
-class DeploymentCreate(BaseModel):
-    application_id: uuid.UUID
-
-
-class DeploymentResponse(DeploymentBase, DeploymentCreate):
-    pass

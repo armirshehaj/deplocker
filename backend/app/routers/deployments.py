@@ -6,37 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.models.deployments import DeploymentModel
-from app.schemas.deployments import DeploymentCreate, DeploymentResponse
+from app.schemas.deployments import DeploymentResponse
 from app.schemas.organizations import OrganizationRole
 from app.services.deployment import DeploymentService
 from app.utils.auth.shared import get_current_session
-from app.utils.organizations.membership import (
-    get_member_application,
-    get_member_deployment,
-)
+from app.utils.organizations.membership import get_member_deployment
 from app.utils.organizations.roles import require_role
 
 router = APIRouter()
-
-
-@router.post(
-    "",
-    status_code=201,
-    summary="Application creation endpoint",
-    response_model=DeploymentResponse,
-)
-async def create_deployment(
-    payload: DeploymentCreate,
-    auth_session: dict = Depends(get_current_session),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> DeploymentModel:
-    await get_member_application(
-        db_session, auth_session["user_id"], payload.application_id
-    )
-    service = DeploymentService(db_session)
-
-    new_deployment = await service.create_deployment(payload.application_id)
-    return new_deployment
 
 
 @router.get(

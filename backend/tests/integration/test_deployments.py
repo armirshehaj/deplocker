@@ -1,12 +1,18 @@
+import asyncio
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.main import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
+from app.services.deployment_pipeline import DeploymentPipeline
+from app.services.deployment_runner import DeploymentRunner
+from app.utils.deployments.runner import get_deployment_runner
 from app.utils.deployments.transitions import InvalidTransitionError
 from app.utils.docker.names import image_tag
 
@@ -37,6 +43,52 @@ async def recorded_status(
 
 
 @pytest.mark.anyio
+async def test_a_deploy_request_starts_a_pending_deployment(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    deployment_runner: MagicMock,
+) -> None:
+    application_id = application_create_test.json()["id"]
+
+    response = await authenticated_client.post(f"/applications/{application_id}/deploy")
+
+    assert response.status_code == 202
+    deployment = response.json()
+    assert deployment["application_id"] == application_id
+    assert deployment["status"] == "pending"
+    deployment_runner.start.assert_called_once_with(uuid.UUID(deployment["id"]))
+
+
+@pytest.mark.anyio
+async def test_a_deploy_request_is_answered_while_the_deployment_runs(
+    authenticated_client: AsyncClient, application_create_test: Response
+) -> None:
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def run_until_told(deployment_id: uuid.UUID) -> None:
+        started.set()
+        await finish.wait()
+
+    pipeline = AsyncMock(spec=DeploymentPipeline)
+    pipeline.execute.side_effect = run_until_told
+    runner = DeploymentRunner(pipeline)
+    app.dependency_overrides[get_deployment_runner] = lambda: runner
+
+    async with asyncio.timeout(5):
+        response = await authenticated_client.post(
+            f"/applications/{application_create_test.json()['id']}/deploy"
+        )
+        await started.wait()
+
+        assert response.status_code == 202
+        (deployment,) = runner.tasks
+        assert not deployment.done()
+
+        finish.set()
+        await deployment
+
+
+@pytest.mark.anyio
 async def test_deployment_records_its_commit_image_container_and_failure_reason(
     authenticated_client: AsyncClient,
     application_create_test: Response,
@@ -53,9 +105,9 @@ async def test_deployment_records_its_commit_image_container_and_failure_reason(
     }
 
     create_response = await authenticated_client.post(
-        "/deployments", json={"application_id": str(application_id)}
+        f"/applications/{application_id}/deploy"
     )
-    assert create_response.status_code == 201
+    assert create_response.status_code == 202
     created = create_response.json()
     assert {field: created[field] for field in recorded} == dict.fromkeys(recorded)
 

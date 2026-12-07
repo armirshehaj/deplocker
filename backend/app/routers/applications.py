@@ -6,13 +6,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.models.applications import ApplicationModel
+from app.models.deployments import DeploymentModel
 from app.schemas.applications import (
     ApplicationCreate,
     ApplicationResponse,
     ApplicationUpdate,
 )
+from app.schemas.deployments import DeploymentResponse
 from app.schemas.organizations import OrganizationRole
+from app.services.deployment import DeploymentService
+from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.runner import get_deployment_runner
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
     get_member_application,
@@ -120,6 +125,25 @@ async def update_application(
     await db_session.refresh(app_record)
 
     return app_record
+
+
+@router.post(
+    "/{id}/deploy",
+    summary="Deploy an application in the background",
+    status_code=202,
+    response_model=DeploymentResponse,
+)
+async def deploy_application(
+    id: uuid.UUID,
+    auth_session: dict = Depends(get_current_session),
+    db_session: AsyncSession = Depends(get_db_session),
+    runner: DeploymentRunner = Depends(get_deployment_runner),
+) -> DeploymentModel:
+    application = await get_member_application(db_session, auth_session["user_id"], id)
+    deployment = await DeploymentService(db_session).create_deployment(application.id)
+    runner.start(deployment.id)
+
+    return deployment
 
 
 @router.delete(

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.cache import redis
 from app.core.docker import docker_client
+from app.main import app
 from app.models import (
     ApplicationModel,
     DeploymentModel,
@@ -22,7 +23,9 @@ from app.models import (
 )
 from app.schemas.applications import ApplicationResponse
 from app.schemas.projects import ProjectResponse
+from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.deplocker_auth import generate_jwt
+from app.utils.deployments.runner import get_deployment_runner
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -318,6 +321,16 @@ async def mock_redis() -> AsyncGenerator[None, None]:
     yield
     await fake.aclose()
     redis.client = original
+
+
+@pytest.fixture(autouse=True)
+def deployment_runner() -> Generator[MagicMock, None, None]:
+    """Stands in for the API's deployment runner, which its lifespan creates; it
+    runs none of the deployments it is asked to start."""
+    runner = MagicMock(spec=DeploymentRunner)
+    app.dependency_overrides[get_deployment_runner] = lambda: runner
+    yield runner
+    app.dependency_overrides.pop(get_deployment_runner, None)
 
 
 @pytest.fixture()

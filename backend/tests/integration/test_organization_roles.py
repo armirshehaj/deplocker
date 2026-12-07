@@ -40,9 +40,9 @@ async def resources(
         name="Disposable", description="Has no applications."
     )
     deployment_response = await authenticated_client.post(
-        "/deployments", json={"application_id": application_create_test.json()["id"]}
+        f"/applications/{application_create_test.json()['id']}/deploy"
     )
-    assert deployment_response.status_code == 201
+    assert deployment_response.status_code == 202
 
     return {
         "projects": uuid.UUID(project_response.json()["id"]),
@@ -69,7 +69,6 @@ async def new_resource_payloads(
             "env_vars": {},
             "domain": "new-application.deplocker.com",
         },
-        "deployments": {"application_id": str(resources["applications"])},
     }
 
 
@@ -110,16 +109,16 @@ async def test_any_member_can_read(
 @pytest.mark.parametrize("role", list(OrganizationRole))
 async def test_any_member_can_deploy(
     authenticated_client: AsyncClient,
-    new_resource_payloads: dict[str, dict[str, Any]],
+    resources: dict[str, uuid.UUID],
     assign_role: Callable[[OrganizationRole], Awaitable[None]],
     role: OrganizationRole,
 ) -> None:
     await assign_role(role)
 
     response = await authenticated_client.post(
-        "/deployments", json=new_resource_payloads["deployments"]
+        f"/applications/{resources['applications']}/deploy"
     )
-    assert response.status_code == 201
+    assert response.status_code == 202
 
 
 @pytest.mark.anyio
