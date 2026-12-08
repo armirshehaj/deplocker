@@ -17,6 +17,7 @@ from app.schemas.organizations import OrganizationRole
 from app.services.deployment import DeploymentService
 from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.logs import deployment_log_uris, remove_logs
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
@@ -157,5 +158,10 @@ async def delete_application(
     ),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
+    log_uris = await deployment_log_uris(
+        db_session, ApplicationModel.id == app_record.id
+    )
+
     await db_session.delete(app_record)
     await db_session.commit()
+    remove_logs(log_uris)

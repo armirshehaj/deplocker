@@ -38,9 +38,9 @@ class DeploymentModel(Base):
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # The log file, on local disk or in cloud storage such as S3 or GCS
-    log_uri: Mapped[str] = mapped_column(String(255), nullable=True)
-    log_size: Mapped[int] = mapped_column(nullable=True)  # In bytes
+    # The path of the log file holding the build's output, and its size in bytes
+    log_uri: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    log_size: Mapped[int | None] = mapped_column(nullable=True)
 
     application: Mapped["ApplicationModel"] = relationship(back_populates="deployments")  # type: ignore[name-defined]
 

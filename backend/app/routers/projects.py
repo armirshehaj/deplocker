@@ -7,10 +7,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
+from app.models.applications import ApplicationModel
 from app.models.projects import ProjectModel
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectCreate, ProjectFields, ProjectResponse
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.logs import deployment_log_uris, remove_logs
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
     ensure_organization_member,
@@ -115,5 +117,10 @@ async def delete(
     ),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
+    log_uris = await deployment_log_uris(
+        db_session, ApplicationModel.project_id == project_record.id
+    )
+
     await db_session.delete(project_record)
     await db_session.commit()
+    remove_logs(log_uris)

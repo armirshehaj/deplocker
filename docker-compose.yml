@@ -28,6 +28,8 @@ services:
       - ./backend:/app
       # The host's Docker daemon, which builds and runs the deployed applications
       - /var/run/docker.sock:/var/run/docker.sock
+      # Each deployment's build output, kept when api is recreated
+      - deployment_logs:/var/lib/deplocker/deployment-logs
     networks:
       - default
       - deplocker-net
@@ -124,3 +126,4 @@ networks:
 volumes:
   pgdata:
   redis_data:
+  deployment_logs:

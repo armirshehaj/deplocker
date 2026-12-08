@@ -10,7 +10,12 @@ from app.models import ApplicationModel
 from app.schemas.deployments import DeploymentStatus
 from app.utils.docker.names import container_name, image_tag
 from tests.database import TEST_DB_URL
-from tests.deployment_fakes import COMMIT, FakeDockerService, FakeGitService
+from tests.deployment_fakes import (
+    BUILD_OUTPUT,
+    COMMIT,
+    FakeDockerService,
+    FakeGitService,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -50,8 +55,13 @@ async def test_run_and_show(
     result = await invoke("deployments", "run", str(committed_application.id))
 
     assert result.exit_code == 0
-    statuses, summary = result.stdout.split("\n\n")
-    assert statuses.splitlines()[-1] == "success"
+    progress, summary = result.stdout.split("\n\n")
+    assert progress.splitlines()[-1] == "success"
+    # The build's output, indented. The building status itself may pass between
+    # two readings of the record
+    assert [line for line in progress.splitlines() if line.startswith("  ")] == [
+        f"  {line}" for line in BUILD_OUTPUT
+    ]
     container = docker.containers[container_name(committed_application.id)]
     deployment, *fields, took = summary.splitlines()
     assert fields == [
@@ -68,6 +78,31 @@ async def test_run_and_show(
     assert f"Application {committed_application.id}" in result.stdout
     assert "Status      success" in result.stdout
     assert f"Subject     {COMMIT.subject}" in result.stdout
+
+
+async def test_logs(
+    monkeypatch: pytest.MonkeyPatch, committed_application: ApplicationModel
+) -> None:
+    use_fakes(monkeypatch, FakeGitService(), FakeDockerService())
+    result = await invoke("deployments", "run", str(committed_application.id))
+    deployment_id = result.stdout.split("Deployment")[1].split()[0]
+
+    result = await invoke("deployments", "logs", deployment_id)
+
+    assert result.exit_code == 0
+    lines, next_offset = result.stdout.split("\n\n")
+    assert [line.split("  ", 1)[1] for line in lines.splitlines()] == BUILD_OUTPUT
+    offset = next_offset.split()[-1]
+
+    result = await invoke("deployments", "logs", deployment_id, "--offset", offset)
+
+    assert result.exit_code == 0
+    assert result.stdout == f"\nNext offset {offset}\n"
+
+    result = await invoke("deployments", "logs", deployment_id, "--offset", "5")
+
+    assert result.exit_code == 1
+    assert "Offset 5 is not at the start of a line" in result.stderr
 
 
 # In each error, {image} stands for the tag of the image the deployment builds

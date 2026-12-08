@@ -263,9 +263,10 @@ One row per attempt to deploy an application.
   tag as the build starts, and the container once it starts. `error_message`
   says why the deployment failed; it stays empty until the pipeline records
   failures.
-- `log_uri` points to the deployment's log file, on local disk or in cloud
-  storage, and `log_size` is that file's size in bytes. The log itself is not
-  stored in the database.
+- `log_uri` is the path of the deployment's log file, which holds the build's
+  output, and `log_size` is that file's size in bytes. The pipeline records the
+  path as the build starts and the size once the build succeeds; a failed build
+  records no size yet. The log itself is not stored in the database.
 
 An index on `application_id` and `started_at` keeps listing an application's
 most recent deployments fast.

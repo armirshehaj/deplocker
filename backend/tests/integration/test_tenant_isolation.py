@@ -56,6 +56,16 @@ async def test_foreign_resource_is_not_found(
 
 
 @pytest.mark.anyio
+async def test_log_of_foreign_deployment_is_not_found(
+    authenticated_client: AsyncClient, foreign_deployment: DeploymentModel
+) -> None:
+    response = await authenticated_client.get(
+        f"/deployments/{foreign_deployment.id}/logs"
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
 async def test_create_project_in_foreign_organization(
     authenticated_client: AsyncClient, foreign_project: ProjectModel
 ) -> None:

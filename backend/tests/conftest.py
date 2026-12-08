@@ -1,9 +1,11 @@
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.conf import settings
 from app.core.database import Base, get_db_session
 from app.main import app
 from tests.database import TEST_DB_URL
@@ -72,6 +74,15 @@ async def committed_session_factory() -> AsyncGenerator[
     async with test_engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
             await conn.execute(table.delete())
+
+
+@pytest.fixture(autouse=True)
+def deployment_logs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keeps each test's deployment logs in a directory of its own, removed with
+    the test's temporary files."""
+    path = tmp_path / "deployment-logs"
+    monkeypatch.setattr(settings, "DEPLOYMENT_LOGS_DIR", path)
+    return path
 
 
 @pytest.fixture

@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -12,6 +13,7 @@ from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
+from app.utils.deployments.logs import DeploymentLogWriter, log_path
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.deployments.transitions import InvalidTransitionError
 from app.utils.docker.names import image_tag
@@ -194,3 +196,141 @@ async def test_a_finished_deployment_keeps_its_status(
 
     recorded = await recorded_status(committed_session_factory, committed_deployment_id)
     assert recorded == final_status
+
+
+async def deploy(client: AsyncClient, application_id: str) -> str:
+    """Deploys an application through the API, and returns the deployment's id."""
+    response = await client.post(f"/applications/{application_id}/deploy")
+    assert response.status_code == 202
+    deployment_id: str = response.json()["id"]
+    return deployment_id
+
+
+async def write_log(
+    session: AsyncSession, deployment_id: str, *lines: str
+) -> DeploymentLogWriter:
+    """Records a log file for a deployment, as its build does, holding `lines`."""
+    deployment = await session.get_one(DeploymentModel, uuid.UUID(deployment_id))
+    deployment.log_uri = str(log_path(deployment.id))
+    await session.commit()
+    with DeploymentLogWriter(Path(deployment.log_uri)) as log:
+        for line in lines:
+            await log.append(line)
+    return log
+
+
+@pytest.mark.anyio
+async def test_a_client_reads_a_deployment_log_after_its_last_offset(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    logs_url = f"/deployments/{deployment_id}/logs"
+
+    # Before the build starts, the log holds nothing
+    response = await authenticated_client.get(logs_url)
+    assert response.status_code == 200
+    assert response.json() == {"lines": [], "next_offset": 0, "complete": False}
+
+    await write_log(test_db_session, deployment_id, "#1 first", "#2 second")
+    response = await authenticated_client.get(logs_url)
+    first_read = response.json()
+    assert [line["line"] for line in first_read["lines"]] == ["#1 first", "#2 second"]
+    assert all(line["logged_at"] for line in first_read["lines"])
+    assert first_read["complete"] is False
+
+    deployment = await test_db_session.get_one(
+        DeploymentModel, uuid.UUID(deployment_id)
+    )
+    with DeploymentLogWriter(Path(str(deployment.log_uri))) as log:
+        await log.append("#3 third")
+    deployment.status = DeploymentStatus.CANCELLED
+    await test_db_session.commit()
+
+    response = await authenticated_client.get(
+        logs_url, params={"offset": first_read["next_offset"]}
+    )
+    second_read = response.json()
+    assert [line["line"] for line in second_read["lines"]] == ["#3 third"]
+    assert second_read["complete"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("offset", [-1, 5])
+async def test_a_log_read_from_a_wrong_offset_is_refused(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+    offset: int,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    await write_log(test_db_session, deployment_id, "#1 first")
+
+    response = await authenticated_client.get(
+        f"/deployments/{deployment_id}/logs", params={"offset": offset}
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_deleting_a_deployment_removes_its_log(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    log = await write_log(test_db_session, deployment_id, "#1 first")
+
+    response = await authenticated_client.delete(f"/deployments/{deployment_id}")
+
+    assert response.status_code == 204
+    assert not log.path.exists()
+
+
+@pytest.mark.anyio
+async def test_deleting_an_application_removes_its_deployments_logs(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    logs = [
+        await write_log(
+            test_db_session,
+            await deploy(authenticated_client, application_id),
+            "#1 first",
+        )
+        for _ in range(2)
+    ]
+
+    response = await authenticated_client.delete(f"/applications/{application_id}")
+
+    assert response.status_code == 204
+    assert not any(log.path.exists() for log in logs)
+
+
+@pytest.mark.anyio
+async def test_deleting_a_project_removes_its_deployments_logs(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    log = await write_log(
+        test_db_session,
+        await deploy(authenticated_client, application_create_test.json()["id"]),
+        "#1 first",
+    )
+
+    response = await authenticated_client.delete(
+        f"/projects/{application_create_test.json()['project_id']}"
+    )
+
+    assert response.status_code == 204
+    assert not log.path.exists()

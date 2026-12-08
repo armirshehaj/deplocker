@@ -5,13 +5,20 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import ApplicationModel, DeploymentModel
-from app.schemas.deployments import DeploymentStatus
+from app.schemas.deployments import DeploymentStatus, LogLine
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.docker import ResourceLimits
-from app.utils.deployments.progress import follow_status
+from app.utils.deployments.logs import log_path
+from app.utils.deployments.progress import follow_deployment
 from app.utils.docker.names import container_name, image_tag
-from tests.deployment_fakes import COMMIT, FakeDockerService, FakeGitService, Gate
+from tests.deployment_fakes import (
+    BUILD_OUTPUT,
+    COMMIT,
+    FakeDockerService,
+    FakeGitService,
+    Gate,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -64,6 +71,12 @@ async def test_a_deployment_runs_from_pending_to_success(
         cpus=committed_application.cpu_limit,
     )
     assert docker.probed_ports == [committed_application.port]
+    log = log_path(deployment_id)
+    assert deployment.log_uri == str(log)
+    assert deployment.log_size == log.stat().st_size
+    assert [line.split(" ", 1)[1] for line in log.read_text().splitlines()] == (
+        BUILD_OUTPUT
+    )
 
 
 @pytest.mark.parametrize(
@@ -101,7 +114,7 @@ async def test_each_phase_is_recorded_as_it_starts(
     assert deployment.status == DeploymentStatus.SUCCESS
 
 
-async def test_a_client_polling_the_record_sees_the_phases_in_order(
+async def test_a_client_polling_the_deployment_sees_its_phases_and_build_output(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
 ) -> None:
@@ -115,18 +128,22 @@ async def test_a_client_polling_the_record_sees_the_phases_in_order(
     )
 
     execution = asyncio.create_task(pipeline.execute(deployment_id))
-    seen = []
-    async for status in follow_status(
+    seen: list[DeploymentStatus | LogLine] = []
+    async for event in follow_deployment(
         committed_session_factory, deployment_id, execution
     ):
-        seen.append(status)
-        if status == DeploymentStatus.BUILDING:
+        seen.append(event)
+        if event == DeploymentStatus.BUILDING:
             gate.opened.set()
 
+    statuses = [event for event in seen if isinstance(event, DeploymentStatus)]
     order = list(DeploymentStatus)
-    assert seen == sorted(seen, key=order.index)
-    assert DeploymentStatus.BUILDING in seen
-    assert seen[-1] == DeploymentStatus.SUCCESS
+    assert statuses == sorted(statuses, key=order.index)
+    assert statuses[-1] == DeploymentStatus.SUCCESS
+    # The build's lines, between the building status and the next one
+    building = seen.index(DeploymentStatus.BUILDING)
+    lines = seen[building + 1 : building + 1 + len(BUILD_OUTPUT)]
+    assert [line.line for line in lines if isinstance(line, LogLine)] == BUILD_OUTPUT
 
 
 async def test_a_redeploy_replaces_the_container(

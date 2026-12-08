@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -8,6 +9,7 @@ from app.models.deployments import DeploymentModel
 from app.schemas.deployments import DeploymentStatus
 from app.services.docker import DockerService, ResourceLimits
 from app.services.git import GitService
+from app.utils.deployments.logs import DeploymentLogWriter, log_path
 from app.utils.deployments.workspace import deployment_workspace
 from app.utils.docker.names import image_tag
 
@@ -60,10 +62,15 @@ class DeploymentPipeline:
                 deployment.commit_hash = commit.hash
                 deployment.commit_subject = commit.subject
                 deployment.image_tag = tag
+                deployment.log_uri = str(log_path(deployment.id))
                 await session.commit()
-                await self.docker.build_image(repository, dockerfile, tag)
+                with DeploymentLogWriter(Path(deployment.log_uri)) as log:
+                    await self.docker.build_image(
+                        repository, dockerfile, tag, on_output=log.append
+                    )
 
             deployment.status = DeploymentStatus.DEPLOYING
+            deployment.log_size = log.size
             await session.commit()
             # The new container takes the name of the one it replaces, so the
             # application is down from here until the new one serves

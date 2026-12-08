@@ -1,9 +1,13 @@
+import asyncio
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.deployments import DeploymentModel
+from app.schemas.deployments import LogLine
+from app.utils.deployments.logs import read_log, remove_logs
 from app.utils.organizations.membership import (
     get_member_deployment,
     select_member_deployments,
@@ -31,6 +35,19 @@ class DeploymentService:
         result = await self.db_session.execute(select_member_deployments(user_id))
         return result.scalars().all()
 
+    async def read_log(
+        self, deployment: DeploymentModel, offset: int
+    ) -> tuple[list[LogLine], int]:
+        """The lines of a deployment's log after `offset` bytes, and the offset
+        the next read starts from. Raises InvalidLogOffsetError for an offset in
+        the middle of a line."""
+        if deployment.log_uri is None:
+            return [], offset
+        # Off the event loop: a whole log is up to DEPLOYMENT_LOG_MAX_BYTES
+        return await asyncio.to_thread(read_log, Path(deployment.log_uri), offset)
+
     async def delete_deployment(self, deployment: DeploymentModel) -> None:
+        """Deletes a deployment's record, then its log file."""
         await self.db_session.delete(deployment)
         await self.db_session.commit()
+        remove_logs([deployment.log_uri])

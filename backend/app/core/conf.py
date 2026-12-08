@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -84,6 +85,12 @@ class Settings(BaseSettings):
     # How long a container has to accept connections on its application's port
     # before its health check fails
     DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS: float = 60
+
+    # Where each deployment's build output is kept, one file per deployment, on
+    # the volume docker-compose.yml mounts there; and how much a file may hold,
+    # which guards the server's disk
+    DEPLOYMENT_LOGS_DIR: Path = Path("/var/lib/deplocker/deployment-logs")
+    DEPLOYMENT_LOG_MAX_BYTES: int = 10 * 1024 * 1024
 
     @computed_field  # type: ignore[prop-decorator]
     @property

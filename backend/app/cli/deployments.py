@@ -8,13 +8,15 @@ import typer
 from app.core.docker import docker_client
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
+from app.schemas.deployments import LogLine
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.docker import DockerError, DockerService
 from app.services.git import GitError, GitService
 from app.utils.cli.commands import async_command
 from app.utils.cli.database import database_session_factory
-from app.utils.deployments.progress import follow_status
+from app.utils.deployments.logs import InvalidLogOffsetError
+from app.utils.deployments.progress import follow_deployment
 
 app = typer.Typer(
     help="Run the deployment pipeline and read deployments' records.",
@@ -28,8 +30,8 @@ async def run(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
 ) -> None:
     """Deploy an application as the platform does, from a clone of its branch to
-    a container that serves it. Each new status shows as a client polling the
-    deployment's record sees it."""
+    a container that serves it. Each new status, and each line of the build's
+    output, shows as a client polling the deployment sees it."""
     async with database_session_factory() as session_factory:
         async with session_factory() as session:
             if await session.get(ApplicationModel, application_id) is None:
@@ -47,10 +49,13 @@ async def run(
                 session_factory, GitService(), DockerService(client)
             )
             execution = asyncio.create_task(pipeline.execute(deployment.id))
-            async for status in follow_status(
+            async for event in follow_deployment(
                 session_factory, deployment.id, execution
             ):
-                typer.echo(status)
+                if isinstance(event, LogLine):
+                    typer.echo(f"  {event.line}")
+                else:
+                    typer.echo(event)
             try:
                 await execution
             except (GitError, DockerError) as error:
@@ -100,3 +105,41 @@ async def show(
         typer.echo(f"Container   {deployment.container_id}")
     if deployment.error_message is not None:
         typer.echo(f"Error       {deployment.error_message}")
+
+
+@app.command()
+@async_command
+async def logs(
+    deployment_id: Annotated[uuid.UUID, typer.Argument(help="The deployment's id.")],
+    offset: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Start after this many bytes of the log: the next offset a "
+            "previous call printed.",
+        ),
+    ] = 0,
+) -> None:
+    """Print a deployment's log after an offset, as a client reading it gets it,
+    then the offset the next read starts from."""
+    async with (
+        database_session_factory() as session_factory,
+        session_factory() as session,
+    ):
+        deployment = await session.get(DeploymentModel, deployment_id)
+        if deployment is None:
+            typer.secho(f"No deployment {deployment_id}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+        try:
+            lines, next_offset = await DeploymentService(session).read_log(
+                deployment, offset
+            )
+        except InvalidLogOffsetError as error:
+            typer.secho(str(error), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from error
+
+    for line in lines:
+        logged_at = line.logged_at.time().isoformat(timespec="milliseconds")
+        typer.echo(f"{logged_at}  {line.line}")
+    typer.echo()
+    typer.echo(f"Next offset {next_offset}")

@@ -31,3 +31,19 @@ class DeploymentResponse(BaseModel):
     image_tag: str | None = None
     container_id: str | None = None
     error_message: str | None = None
+
+
+class LogLine(BaseModel):
+    """A line of a deployment's output, with the time it was written."""
+
+    logged_at: datetime
+    line: str
+
+
+class DeploymentLogResponse(BaseModel):
+    """The lines of a deployment's log after the offset asked for. The next read
+    asks for `next_offset`; once `complete` is true, no line follows."""
+
+    lines: list[LogLine]
+    next_offset: int
+    complete: bool

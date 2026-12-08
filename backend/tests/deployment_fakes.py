@@ -24,6 +24,9 @@ from app.services.docker import (
 from app.services.git import BranchNotFoundError, Commit, GitService
 from app.utils.docker.names import container_name
 
+# The lines every fake build writes
+BUILD_OUTPUT = ["#1 [internal] load build definition from Dockerfile", "#2 DONE 0.1s"]
+
 # The commit every fake clone checks out
 COMMIT = Commit(
     hash="9c1e4b7a2f8d3e6c5b0a9f8e7d6c5b4a3f2e1d0c",
@@ -83,9 +86,9 @@ class FakeContainer:
 
 
 class FakeDockerService(DockerService):
-    """Builds and runs nothing: records the images it builds, the containers it
-    runs by name, each of which serves at once, and the ports it probes them on.
-    It reaches no daemon."""
+    """Builds and runs nothing: records the images it builds, each build writing
+    `BUILD_OUTPUT`, the containers it runs by name, each of which serves at once,
+    and the ports it probes them on. It reaches no daemon."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -104,6 +107,9 @@ class FakeDockerService(DockerService):
         on_output: Callable[[str], Awaitable[None]] | None = None,
     ) -> Image:
         await self.gate.enter(DeploymentStatus.BUILDING)
+        if on_output is not None:
+            for line in BUILD_OUTPUT:
+                await on_output(line)
         if self.fail_at is DeploymentStatus.BUILDING:
             raise BuildError("Build failed with exit status 1", [])
         self.images.append(tag)
