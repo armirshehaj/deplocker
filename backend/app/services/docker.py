@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import os
 import signal
+import socket
 import tempfile
 import time
 import uuid
@@ -451,12 +452,15 @@ class DockerService:
                 _, writer = await asyncio.open_connection(host, port)
         except TimeoutError:
             return "Connection timed out"
+        except socket.gaierror as error:
+            # The resolver's wording depends on the DNS servers behind it: an
+            # unknown name may also come back as a temporary failure
+            return f"Name does not resolve ({error.strerror})"
         except OSError as error:
             # asyncio words a failure of the connection itself, such as a refusal,
             # "Connect call failed"; its error number names it plainly
             if error.errno is not None and error.errno > 0:
                 return os.strerror(error.errno)
-            # A name that does not resolve, among others
             return error.strerror or str(error)
         writer.close()
         # A peer that resets the connection has still accepted it

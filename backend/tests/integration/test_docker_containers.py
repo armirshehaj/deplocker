@@ -450,7 +450,7 @@ async def test_wait_for_a_container_off_the_network(
 
     with pytest.raises(
         ContainerNotServingError,
-        match="within 1s: Name or service not known",
+        match="within 1s: Name does not resolve",
     ):
         await service.wait_until_serving(application_id, 8000)
 
