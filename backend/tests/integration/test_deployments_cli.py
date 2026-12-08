@@ -130,7 +130,7 @@ async def test_run_of_a_deployment_that_fails(
     assert result.exit_code == 1
     image = image_tag(committed_application.id, COMMIT.hash)
     assert error.format(image=image) in result.stderr
-    assert "Deployment" not in result.stdout
+    assert f"Status      {DeploymentStatus.FAILED}" in result.stdout
 
 
 async def test_run_of_an_application_that_does_not_exist() -> None:

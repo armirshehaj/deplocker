@@ -41,9 +41,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, DeploymentRunner], 
         logger.info("Docker daemon %s is reachable", await docker.daemon_version())
         await docker.ensure_network()
 
-        runner = DeploymentRunner(
-            DeploymentPipeline(async_session, GitService(), docker)
-        )
+        pipeline = DeploymentPipeline(async_session, GitService(), docker)
+        # Before the runner starts any deployment, so that it fails none of the
+        # API's own
+        if interrupted := await pipeline.fail_interrupted_deployments():
+            logger.info("Recorded %d interrupted deployments as failed", interrupted)
+        runner = DeploymentRunner(pipeline)
         # Requests read it from their state, through get_deployment_runner
         yield {"deployment_runner": runner}
 

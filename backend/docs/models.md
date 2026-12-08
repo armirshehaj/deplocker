@@ -261,12 +261,12 @@ One row per attempt to deploy an application.
 - `image_tag` is the image built from that commit, and `container_id` the
   container started from that image. The pipeline records the commit and the
   tag as the build starts, and the container once it starts. `error_message`
-  says why the deployment failed; it stays empty until the pipeline records
-  failures.
+  says why the deployment failed: the error of the phase that failed, that the
+  deployment was interrupted, or that it failed unexpectedly.
 - `log_uri` is the path of the deployment's log file, which holds the build's
   output, and `log_size` is that file's size in bytes. The pipeline records the
-  path as the build starts and the size once the build succeeds; a failed build
-  records no size yet. The log itself is not stored in the database.
+  path as the build starts, and the size once the build ends or the deployment
+  fails after it started. The log itself is not stored in the database.
 
 An index on `application_id` and `started_at` keeps listing an application's
 most recent deployments fast.

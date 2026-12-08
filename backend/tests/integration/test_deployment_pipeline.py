@@ -1,5 +1,8 @@
 import asyncio
+import logging
+import tempfile
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -7,8 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus, LogLine
 from app.services.deployment import DeploymentService
-from app.services.deployment_pipeline import DeploymentPipeline
-from app.services.docker import ResourceLimits
+from app.services.deployment_pipeline import (
+    INTERRUPTED,
+    UNEXPECTED_FAILURE,
+    DeploymentPipeline,
+)
+from app.services.docker import DaemonError, ResourceLimits
+from app.services.git import Commit
 from app.utils.deployments.logs import log_path
 from app.utils.deployments.progress import follow_deployment
 from app.utils.docker.names import container_name, image_tag
@@ -25,6 +33,36 @@ pytestmark = pytest.mark.anyio
 # How long a test waits for the pipeline to reach a phase
 REACH_TIMEOUT_SECONDS = 5
 
+PHASES = [
+    DeploymentStatus.CLONING,
+    DeploymentStatus.BUILDING,
+    DeploymentStatus.DEPLOYING,
+    DeploymentStatus.HEALTH_CHECKING,
+]
+
+# The error a failure in each phase of the fakes records, where {image} stands for
+# the tag of the image the deployment builds, {container} for its container's
+# name and {port} for the application's port
+FAILURES = [
+    (DeploymentStatus.CLONING, "Branch 'main' not found in the repository"),
+    (DeploymentStatus.BUILDING, "Build failed with exit status 1"),
+    (DeploymentStatus.DEPLOYING, "Image {image} does not exist"),
+    (
+        DeploymentStatus.HEALTH_CHECKING,
+        "Container {container} exited with code 1 before accepting connections "
+        "on port {port}",
+    ),
+]
+
+
+@pytest.fixture
+def workspaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The directory the deployments' workspaces are created in."""
+    path = tmp_path / "workspaces"
+    path.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(path))
+    return path
+
 
 async def new_deployment(
     session_factory: async_sessionmaker[AsyncSession], application_id: uuid.UUID
@@ -40,6 +78,20 @@ async def read_deployment(
     """The deployment as the database holds it, read in a new session."""
     async with session_factory() as session:
         return await session.get_one(DeploymentModel, deployment_id)
+
+
+async def advance(
+    session_factory: async_sessionmaker[AsyncSession],
+    deployment_id: uuid.UUID,
+    phase: DeploymentStatus,
+) -> None:
+    """Moves a pending deployment through the phases up to `phase`, as a pipeline
+    stopped in that phase leaves its record."""
+    async with session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        for status in PHASES[: PHASES.index(phase) + 1]:
+            deployment.status = status
+            await session.commit()
 
 
 async def test_a_deployment_runs_from_pending_to_success(
@@ -79,15 +131,7 @@ async def test_a_deployment_runs_from_pending_to_success(
     )
 
 
-@pytest.mark.parametrize(
-    "phase",
-    [
-        DeploymentStatus.CLONING,
-        DeploymentStatus.BUILDING,
-        DeploymentStatus.DEPLOYING,
-        DeploymentStatus.HEALTH_CHECKING,
-    ],
-)
+@pytest.mark.parametrize("phase", PHASES)
 async def test_each_phase_is_recorded_as_it_starts(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
@@ -168,3 +212,322 @@ async def test_a_redeploy_replaces_the_container(
         second.container_id
     )
     assert second.container_id != first.container_id
+
+
+@pytest.mark.parametrize(("phase", "error"), FAILURES)
+async def test_a_failure_in_any_phase_is_recorded_and_leaves_nothing_behind(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    workspaces: Path,
+    phase: DeploymentStatus,
+    error: str,
+) -> None:
+    docker = FakeDockerService(fail_at=phase)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(fail_at=phase), docker
+    )
+
+    await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == error.format(
+        image=image_tag(committed_application.id, COMMIT.hash),
+        container=container_name(committed_application.id),
+        port=committed_application.port,
+    )
+    assert deployment.completed_at is not None
+    # The build's output, up to the failure if it was the build's
+    log = log_path(deployment_id)
+    built = phase is not DeploymentStatus.CLONING
+    assert deployment.log_size == (log.stat().st_size if built else None)
+    assert not docker.containers
+    assert not any(workspaces.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("phase", "kept"),
+    [
+        (DeploymentStatus.CLONING, True),
+        (DeploymentStatus.BUILDING, True),
+        (DeploymentStatus.DEPLOYING, False),
+        (DeploymentStatus.HEALTH_CHECKING, False),
+    ],
+)
+async def test_a_failed_redeploy_keeps_the_running_container_until_it_replaces_it(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    phase: DeploymentStatus,
+    kept: bool,
+) -> None:
+    git = FakeGitService()
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, git, docker)
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+    running = dict(docker.containers)
+
+    git.fail_at = docker.fail_at = phase
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+
+    assert docker.containers == (running if kept else {})
+
+
+async def test_an_unexpected_error_is_logged_and_recorded_as_such(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def fail(repository: Path) -> Commit:
+        raise RuntimeError("The disk is full")
+
+    git = FakeGitService()
+    monkeypatch.setattr(git, "read_head_commit", fail)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(committed_session_factory, git, FakeDockerService())
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == UNEXPECTED_FAILURE
+    assert "The disk is full" in caplog.text
+
+
+@pytest.mark.parametrize("phase", PHASES)
+async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    workspaces: Path,
+    phase: DeploymentStatus,
+) -> None:
+    gate = Gate(phase)
+    docker = FakeDockerService(gate)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), docker
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    execution.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == INTERRUPTED
+    assert deployment.completed_at is not None
+    assert not docker.containers
+    assert not any(workspaces.iterdir())
+
+
+async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    docker = FakeDockerService(fail_at=DeploymentStatus.HEALTH_CHECKING)
+    removals = 0
+    remove = docker.remove_container
+
+    async def remove_while_the_daemon_answers(application_id: uuid.UUID) -> bool:
+        nonlocal removals
+        removals += 1
+        # The removal of the failed deployment's container
+        if removals == 2:
+            raise DaemonError(500, "driver failed to remove the container")
+        return await remove(application_id)
+
+    docker.remove_container = remove_while_the_daemon_answers  # type: ignore[method-assign]
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert "exited with code 1" in (deployment.error_message or "")
+    assert "was not removed" in caplog.text
+
+
+async def test_a_deployment_finished_elsewhere_keeps_its_record(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = Gate(DeploymentStatus.BUILDING)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        deployment.status = DeploymentStatus.CANCELLED
+        await session.commit()
+    gate.opened.set()
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert deployment.error_message is None
+    assert not caplog.records
+
+
+async def test_a_deployment_deleted_meanwhile_stays_deleted(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = Gate(DeploymentStatus.BUILDING)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    async with committed_session_factory() as session:
+        await session.delete(await session.get_one(DeploymentModel, deployment_id))
+        await session.commit()
+    gate.opened.set()
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await execution
+
+    async with committed_session_factory() as session:
+        assert await session.get(DeploymentModel, deployment_id) is None
+    assert not caplog.records
+
+
+async def test_a_failure_that_cannot_be_recorded_is_logged(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def unreadable(path: str | None) -> int | None:
+        raise PermissionError(f"Permission denied: {path}")
+
+    monkeypatch.setattr("app.services.deployment_pipeline.log_size", unreadable)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    phase = DeploymentStatus.BUILDING
+    pipeline = DeploymentPipeline(
+        committed_session_factory,
+        FakeGitService(fail_at=phase),
+        FakeDockerService(fail_at=phase),
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.BUILDING
+    assert f"Deployment {deployment_id}: its failure was not recorded" in caplog.text
+    assert "Permission denied" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("phase", "kept"),
+    [
+        (DeploymentStatus.PENDING, True),
+        (DeploymentStatus.CLONING, True),
+        (DeploymentStatus.BUILDING, True),
+        (DeploymentStatus.DEPLOYING, False),
+        (DeploymentStatus.HEALTH_CHECKING, False),
+    ],
+)
+async def test_deployments_left_unfinished_are_recorded_as_interrupted(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    phase: DeploymentStatus,
+    kept: bool,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    finished_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await pipeline.execute(finished_id)
+    # The application's container, which goes only with a deployment that reached
+    # the deploying phase
+    running = dict(docker.containers)
+    unfinished_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    if phase is not DeploymentStatus.PENDING:
+        await advance(committed_session_factory, unfinished_id, phase)
+
+    assert await pipeline.fail_interrupted_deployments() == 1
+
+    unfinished = await read_deployment(committed_session_factory, unfinished_id)
+    assert unfinished.status == DeploymentStatus.FAILED
+    assert unfinished.error_message == INTERRUPTED
+    assert unfinished.completed_at is not None
+    finished = await read_deployment(committed_session_factory, finished_id)
+    assert finished.status == DeploymentStatus.SUCCESS
+    assert finished.error_message is None
+    assert docker.containers == (running if kept else {})
+
+
+async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    measured = 0
+
+    def unreadable_once(path: str | None) -> int | None:
+        nonlocal measured
+        measured += 1
+        if measured == 1:
+            raise PermissionError(f"Permission denied: {path}")
+        return None
+
+    monkeypatch.setattr("app.services.deployment_pipeline.log_size", unreadable_once)
+    ids = [
+        await new_deployment(committed_session_factory, committed_application.id)
+        for _ in range(2)
+    ]
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), FakeDockerService()
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        assert await pipeline.fail_interrupted_deployments() == 1
+
+    statuses = [
+        (await read_deployment(committed_session_factory, i)).status for i in ids
+    ]
+    assert sorted(statuses) == sorted(
+        [DeploymentStatus.PENDING, DeploymentStatus.FAILED]
+    )
+    assert "its failure was not recorded" in caplog.text

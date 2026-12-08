@@ -87,7 +87,7 @@ async def test_shutdown_waits_until_each_running_deployment_has_stopped() -> Non
     assert stopped == [deployment_id]
 
 
-async def test_the_lifespan_provides_the_runner_and_stops_its_deployments(
+async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     started = asyncio.Event()
@@ -112,11 +112,23 @@ async def test_the_lifespan_provides_the_runner_and_stops_its_deployments(
     monkeypatch.setattr(
         "app.main.DockerService", lambda client: AsyncMock(spec=DockerService)
     )
+
+    async def fail_interrupted_deployments(pipeline: DeploymentPipeline) -> int:
+        events.append("interrupted deployments failed")
+        return 0
+
     monkeypatch.setattr(DeploymentPipeline, "execute", run_until_cancelled)
+    monkeypatch.setattr(
+        DeploymentPipeline, "fail_interrupted_deployments", fail_interrupted_deployments
+    )
 
     async with asyncio.timeout(5), app.router.lifespan_context(app) as state:
         runner = get_deployment_runner(Request({"type": "http", "state": state}))
         runner.start(uuid.uuid4())
         await started.wait()
 
-    assert events == ["deployment stopped", "Docker client closed"]
+    assert events == [
+        "interrupted deployments failed",
+        "deployment stopped",
+        "Docker client closed",
+    ]

@@ -49,6 +49,14 @@ class DockerError(Exception):
     """The Docker daemon could not carry out an operation."""
 
 
+class DaemonError(DockerError):
+    """The Docker daemon refused an operation, answering with an error status."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class DockerUnavailableError(DockerError):
     """The Docker daemon cannot be reached."""
 
@@ -172,7 +180,7 @@ class DockerService:
         NetworkNotFoundError when it does not."""
         try:
             await self._call(self.client.networks.get(self.network))
-        except aiodocker.DockerError as error:
+        except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
             raise NetworkNotFoundError(
@@ -263,7 +271,7 @@ class DockerService:
 
         try:
             container = await self._call(run())
-        except aiodocker.DockerError as error:
+        except DaemonError as error:
             if error.status == HTTPStatus.NOT_FOUND:
                 raise ImageNotFoundError(f"Image {image} does not exist") from error
             if error.status == HTTPStatus.CONFLICT:
@@ -300,7 +308,7 @@ class DockerService:
         the application has none."""
         try:
             attributes = await self._call(self._container(application_id).show())
-        except aiodocker.DockerError as error:
+        except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
             return ContainerStatus(ContainerState.MISSING)
@@ -326,7 +334,7 @@ class DockerService:
         )
         try:
             output = await self._call(read)
-        except aiodocker.DockerError as error:
+        except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
             return None
@@ -379,7 +387,7 @@ class DockerService:
         or gone before it ends."""
         try:
             await self._call(operation, grace)
-        except aiodocker.DockerError as error:
+        except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
             return False
@@ -460,7 +468,7 @@ class DockerService:
         """Awaits `operation` on the daemon, which has `daemon_timeout` seconds to
         answer beyond the `grace` period the operation waits out. Raises
         DockerUnavailableError when the daemon cannot be reached or does not answer
-        in time."""
+        in time, and DaemonError when it refuses the operation."""
         limit = self.daemon_timeout + grace
         try:
             async with asyncio.timeout(limit):
@@ -470,6 +478,6 @@ class DockerService:
         except aiodocker.DockerError as error:
             if error.status == UNREACHABLE_STATUS:
                 raise DockerUnavailableError(error.message) from error
-            raise
+            raise DaemonError(error.status, error.message) from error
         except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as error:
             raise DockerUnavailableError(error) from error

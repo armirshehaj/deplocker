@@ -8,11 +8,11 @@ import typer
 from app.core.docker import docker_client
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
-from app.schemas.deployments import LogLine
+from app.schemas.deployments import DeploymentStatus, LogLine
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
-from app.services.docker import DockerError, DockerService
-from app.services.git import GitError, GitService
+from app.services.docker import DockerService
+from app.services.git import GitService
 from app.utils.cli.commands import async_command
 from app.utils.cli.database import database_session_factory
 from app.utils.deployments.logs import InvalidLogOffsetError
@@ -31,7 +31,8 @@ async def run(
 ) -> None:
     """Deploy an application as the platform does, from a clone of its branch to
     a container that serves it. Each new status, and each line of the build's
-    output, shows as a client polling the deployment sees it."""
+    output, shows as a client polling the deployment sees it. A deployment that
+    does not succeed prints its error and exits with status 1."""
     async with database_session_factory() as session_factory:
         async with session_factory() as session:
             if await session.get(ApplicationModel, application_id) is None:
@@ -49,18 +50,21 @@ async def run(
                 session_factory, GitService(), DockerService(client)
             )
             execution = asyncio.create_task(pipeline.execute(deployment.id))
-            async for event in follow_deployment(
-                session_factory, deployment.id, execution
-            ):
-                if isinstance(event, LogLine):
-                    typer.echo(f"  {event.line}")
-                else:
-                    typer.echo(event)
             try:
-                await execution
-            except (GitError, DockerError) as error:
-                typer.secho(str(error), fg=typer.colors.RED, err=True)
-                raise typer.Exit(1) from error
+                async for event in follow_deployment(
+                    session_factory, deployment.id, execution
+                ):
+                    if isinstance(event, LogLine):
+                        typer.echo(f"  {event.line}")
+                    else:
+                        typer.echo(event)
+            finally:
+                if not execution.done():
+                    # The command was interrupted: the deployment records why it
+                    # stopped, and removes the container it started
+                    execution.cancel()
+                    await asyncio.gather(execution, return_exceptions=True)
+            await execution
         elapsed = time.perf_counter() - started
 
         async with session_factory() as session:
@@ -69,10 +73,21 @@ async def run(
     typer.echo()
     typer.echo(f"Deployment  {deployment.id}")
     typer.echo(f"Status      {deployment.status}")
-    typer.echo(f"Commit      {deployment.commit_hash}")
-    typer.echo(f"Image       {deployment.image_tag}")
-    typer.echo(f"Container   {deployment.container_id}")
+    # What the deployment reached before it ended
+    if deployment.commit_hash is not None:
+        typer.echo(f"Commit      {deployment.commit_hash}")
+    if deployment.image_tag is not None:
+        typer.echo(f"Image       {deployment.image_tag}")
+    if deployment.container_id is not None:
+        typer.echo(f"Container   {deployment.container_id}")
     typer.echo(f"Took        {elapsed:.1f}s")
+    if deployment.status != DeploymentStatus.SUCCESS:
+        typer.secho(
+            deployment.error_message or "The deployment did not succeed",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
 
 
 @app.command()

@@ -39,6 +39,9 @@ services:
     # Reloads on every change to the bind-mounted source
     command: ["uv", "run", "--no-sync", "uvicorn", "app.main:app", "--host", "0.0.0.0",
               "--port", "8080", "--reload", "--reload-exclude", "app/logs/*"]
+    # Time for the deployments running when api stops to remove the containers
+    # they started and record that they were interrupted, before Docker kills it
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
