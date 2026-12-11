@@ -217,7 +217,8 @@ Its configuration says where the code lives and how to run it:
 
 `status` is one of `created` (the default), `deploying`, `running`,
 `unhealthy` (running, but failing health checks), `stopped`, `failed` or
-`deleting`.
+`deleting`. The deployment pipeline writes `running` and `failed`; nothing
+writes the others yet.
 
 `memory_limit_mb` and `cpu_limit` bound the resources its container may use:
 memory in MB, and a number of the host's CPUs. An application records them from
@@ -225,9 +226,13 @@ the platform's settings, `DOCKER_MEMORY_LIMIT_MB` (512) and `DOCKER_CPU_LIMIT`
 (1), when it is created. The API returns them but does not accept them, so a
 tenant cannot raise its own.
 
-`container_id`, `image_tag` and `last_deployed_at` describe the running
-container. They stay empty until the deployment pipeline records them, which it
-does not do yet.
+`container_id` and `image_tag` name the container the application runs and the
+image it was started from, and `last_deployed_at` is when its last successful
+deployment ended. A successful deployment records them with `running`, in the
+transaction that records its success. One that fails once it has begun
+replacing the application's container records `failed` and empties
+`container_id` and `image_tag`; one that fails before leaves the application as
+it was.
 
 Deleting an application deletes its deployments.
 

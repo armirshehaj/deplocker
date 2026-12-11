@@ -69,6 +69,7 @@ async def run(
 
         async with session_factory() as session:
             deployment = await session.get_one(DeploymentModel, deployment.id)
+            application = await session.get_one(ApplicationModel, application_id)
 
     typer.echo()
     typer.echo(f"Deployment  {deployment.id}")
@@ -80,6 +81,7 @@ async def run(
         typer.echo(f"Image       {deployment.image_tag}")
     if deployment.container_id is not None:
         typer.echo(f"Container   {deployment.container_id}")
+    typer.echo(f"Application {application.status.value}")
     typer.echo(f"Took        {elapsed:.1f}s")
     if deployment.status != DeploymentStatus.SUCCESS:
         typer.secho(

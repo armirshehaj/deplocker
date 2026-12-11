@@ -69,6 +69,7 @@ async def test_run_and_show(
         f"Commit      {COMMIT.hash}",
         f"Image       {image_tag(committed_application.id, COMMIT.hash)}",
         f"Container   {container.id}",
+        "Application running",
     ]
     assert took.startswith("Took")
 
@@ -105,14 +106,20 @@ async def test_logs(
     assert "Offset 5 is not at the start of a line" in result.stderr
 
 
-# In each error, {image} stands for the tag of the image the deployment builds
+# In each error, {image} stands for the tag of the image the deployment builds.
+# The application records `failed` once the deployment has begun replacing its
+# container, from the deploying phase on
 @pytest.mark.parametrize(
-    ("phase", "error"),
+    ("phase", "error", "application_status"),
     [
-        (DeploymentStatus.CLONING, "Branch 'main' not found in the repository"),
-        (DeploymentStatus.BUILDING, "Build failed with exit status 1"),
-        (DeploymentStatus.DEPLOYING, "Image {image} does not exist"),
-        (DeploymentStatus.HEALTH_CHECKING, "exited with code 1"),
+        (
+            DeploymentStatus.CLONING,
+            "Branch 'main' not found in the repository",
+            "created",
+        ),
+        (DeploymentStatus.BUILDING, "Build failed with exit status 1", "created"),
+        (DeploymentStatus.DEPLOYING, "Image {image} does not exist", "failed"),
+        (DeploymentStatus.HEALTH_CHECKING, "exited with code 1", "failed"),
     ],
 )
 async def test_run_of_a_deployment_that_fails(
@@ -120,6 +127,7 @@ async def test_run_of_a_deployment_that_fails(
     committed_application: ApplicationModel,
     phase: DeploymentStatus,
     error: str,
+    application_status: str,
 ) -> None:
     use_fakes(
         monkeypatch, FakeGitService(fail_at=phase), FakeDockerService(fail_at=phase)
@@ -131,6 +139,7 @@ async def test_run_of_a_deployment_that_fails(
     image = image_tag(committed_application.id, COMMIT.hash)
     assert error.format(image=image) in result.stderr
     assert f"Status      {DeploymentStatus.FAILED}" in result.stdout
+    assert f"Application {application_status}" in result.stdout
 
 
 async def test_run_of_an_application_that_does_not_exist() -> None:

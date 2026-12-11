@@ -66,8 +66,15 @@ async def test_get_application_by_id(
         assert schema_object.dockerfile_path == "./Dockerfile"
         assert schema_object.port == 8000
         assert schema_object.desired_replicas == 1
+
         assert schema_object.memory_limit_mb == settings.DOCKER_MEMORY_LIMIT_MB
         assert schema_object.cpu_limit == settings.DOCKER_CPU_LIMIT
+
+        # Nothing is deployed yet
+        assert response_data["status"] == "created"
+        assert response_data["container_id"] is None
+        assert response_data["image_tag"] is None
+        assert response_data["last_deployed_at"] is None
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")

@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import ApplicationModel, DeploymentModel
+from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus, LogLine
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import (
@@ -80,6 +81,14 @@ async def read_deployment(
         return await session.get_one(DeploymentModel, deployment_id)
 
 
+async def read_application(
+    session_factory: async_sessionmaker[AsyncSession], application_id: uuid.UUID
+) -> ApplicationModel:
+    """The application as the database holds it, read in a new session."""
+    async with session_factory() as session:
+        return await session.get_one(ApplicationModel, application_id)
+
+
 async def advance(
     session_factory: async_sessionmaker[AsyncSession],
     deployment_id: uuid.UUID,
@@ -129,6 +138,15 @@ async def test_a_deployment_runs_from_pending_to_success(
     assert [line.split(" ", 1)[1] for line in log.read_text().splitlines()] == (
         BUILD_OUTPUT
     )
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.RUNNING
+    assert application.container_id == container.id
+    assert application.image_tag == tag
+    # now() is the time its transaction started, the same for both records when
+    # one transaction writes them
+    assert application.last_deployed_at == deployment.completed_at
 
 
 @pytest.mark.parametrize("phase", PHASES)
@@ -246,6 +264,12 @@ async def test_a_failure_in_any_phase_is_recorded_and_leaves_nothing_behind(
     assert deployment.log_size == (log.stat().st_size if built else None)
     assert not docker.containers
     assert not any(workspaces.iterdir())
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    replaced = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
+    assert application.status == (AppStatus.FAILED if replaced else AppStatus.CREATED)
+    assert application.container_id is None
 
 
 @pytest.mark.parametrize(
@@ -266,9 +290,8 @@ async def test_a_failed_redeploy_keeps_the_running_container_until_it_replaces_i
     git = FakeGitService()
     docker = FakeDockerService()
     pipeline = DeploymentPipeline(committed_session_factory, git, docker)
-    await pipeline.execute(
-        await new_deployment(committed_session_factory, committed_application.id)
-    )
+    first_id = await new_deployment(committed_session_factory, committed_application.id)
+    await pipeline.execute(first_id)
     running = dict(docker.containers)
 
     git.fail_at = docker.fail_at = phase
@@ -277,6 +300,16 @@ async def test_a_failed_redeploy_keeps_the_running_container_until_it_replaces_i
     )
 
     assert docker.containers == (running if kept else {})
+    first = await read_deployment(committed_session_factory, first_id)
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert (application.status, application.container_id, application.image_tag) == (
+        (AppStatus.RUNNING, first.container_id, first.image_tag)
+        if kept
+        else (AppStatus.FAILED, None, None)
+    )
+    assert application.last_deployed_at == first.completed_at
 
 
 async def test_an_unexpected_error_is_logged_and_recorded_as_such(
@@ -324,6 +357,9 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
         await gate.reached.wait()
 
     execution.cancel()
+    # The cleanup removes the container again, through the gate of the deploying
+    # phase
+    gate.opened.set()
     with pytest.raises(asyncio.CancelledError):
         await execution
 
@@ -333,6 +369,11 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
     assert deployment.completed_at is not None
     assert not docker.containers
     assert not any(workspaces.iterdir())
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    replacing = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
+    assert application.status == (AppStatus.FAILED if replacing else AppStatus.CREATED)
 
 
 async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
@@ -365,6 +406,14 @@ async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
     assert deployment.status == DeploymentStatus.FAILED
     assert "exited with code 1" in (deployment.error_message or "")
     assert "was not removed" in caplog.text
+    # The application names the container that remains
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.FAILED
+    assert application.container_id == deployment.container_id
+    assert application.image_tag == deployment.image_tag
+    assert deployment.container_id in {c.id for c in docker.containers.values()}
 
 
 async def test_a_deployment_finished_elsewhere_keeps_its_record(
@@ -395,6 +444,39 @@ async def test_a_deployment_finished_elsewhere_keeps_its_record(
     assert deployment.status == DeploymentStatus.CANCELLED
     assert deployment.error_message is None
     assert not caplog.records
+
+
+async def test_the_application_changes_only_with_its_deployments_record(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    # Another writer finishes the deployment while its health check runs, so the
+    # pipeline's final write, which records the success, is refused
+    gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        deployment.status = DeploymentStatus.CANCELLED
+        await session.commit()
+    gate.opened.set()
+    await execution
+
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.CREATED
+    assert application.container_id is None
+    assert application.image_tag is None
+    assert application.last_deployed_at is None
 
 
 async def test_a_deployment_deleted_meanwhile_stays_deleted(
@@ -495,6 +577,14 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     assert finished.status == DeploymentStatus.SUCCESS
     assert finished.error_message is None
     assert docker.containers == (running if kept else {})
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert (application.status, application.container_id, application.image_tag) == (
+        (AppStatus.RUNNING, finished.container_id, finished.image_tag)
+        if kept
+        else (AppStatus.FAILED, None, None)
+    )
 
 
 async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(

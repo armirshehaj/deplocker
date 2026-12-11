@@ -64,6 +64,9 @@ class ApplicationResponse(ApplicationCreate):
     memory_limit_mb: int
     cpu_limit: float
     status: AppStatus
+    # The container the application runs, and the image it was started from
+    container_id: str | None = None
+    image_tag: str | None = None
     created_at: datetime
     updated_at: datetime
     last_deployed_at: datetime | None = None
