@@ -513,10 +513,10 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def unreadable(path: str | None) -> int | None:
-        raise PermissionError(f"Permission denied: {path}")
+    def unrecordable(deployment: DeploymentModel, reason: str) -> None:
+        raise RuntimeError("The record cannot be written")
 
-    monkeypatch.setattr("app.services.deployment_pipeline.log_size", unreadable)
+    monkeypatch.setattr(DeploymentPipeline, "_mark_failed", staticmethod(unrecordable))
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
@@ -533,7 +533,7 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
     deployment = await read_deployment(committed_session_factory, deployment_id)
     assert deployment.status == DeploymentStatus.BUILDING
     assert f"Deployment {deployment_id}: its failure was not recorded" in caplog.text
-    assert "Permission denied" in caplog.text
+    assert "The record cannot be written" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -593,19 +593,35 @@ async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    measured = 0
+    attempts = 0
+    mark_failed = DeploymentPipeline._mark_failed
 
-    def unreadable_once(path: str | None) -> int | None:
-        nonlocal measured
-        measured += 1
-        if measured == 1:
-            raise PermissionError(f"Permission denied: {path}")
-        return None
+    def unrecordable_once(deployment: DeploymentModel, reason: str) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("The record cannot be written")
+        mark_failed(deployment, reason)
 
-    monkeypatch.setattr("app.services.deployment_pipeline.log_size", unreadable_once)
+    monkeypatch.setattr(
+        DeploymentPipeline, "_mark_failed", staticmethod(unrecordable_once)
+    )
+    # Each application has one deployment in progress at most
+    async with committed_session_factory() as session:
+        other = ApplicationModel(
+            project_id=committed_application.project_id,
+            name="Back office",
+            slug="back-office",
+            description="The shop's back office.",
+            git_url="https://github.com/deployer/back-office",
+            env_vars={},
+            domain="back-office.deplocker.com",
+        )
+        session.add(other)
+        await session.commit()
     ids = [
-        await new_deployment(committed_session_factory, committed_application.id)
-        for _ in range(2)
+        await new_deployment(committed_session_factory, application_id)
+        for application_id in (committed_application.id, other.id)
     ]
     pipeline = DeploymentPipeline(
         committed_session_factory, FakeGitService(), FakeDockerService()

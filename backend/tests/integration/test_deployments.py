@@ -1,21 +1,28 @@
 import asyncio
 import uuid
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from httpx import AsyncClient, Response
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.core.database import get_db_session
 from app.main import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
+from app.utils.auth.shared import get_current_session
 from app.utils.deployments.logs import DeploymentLogWriter, log_path
 from app.utils.deployments.runner import get_deployment_runner
-from app.utils.deployments.transitions import InvalidTransitionError
+from app.utils.deployments.transitions import (
+    TERMINAL_STATUSES,
+    InvalidTransitionError,
+)
 from app.utils.docker.names import image_tag
 
 
@@ -59,6 +66,97 @@ async def test_a_deploy_request_starts_a_pending_deployment(
     assert deployment["application_id"] == application_id
     assert deployment["status"] == "pending"
     deployment_runner.start.assert_called_once_with(uuid.UUID(deployment["id"]))
+
+
+@pytest.mark.anyio
+async def test_a_deploy_request_during_a_deployment_is_refused(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    deployment_runner: MagicMock,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    first_id = await deploy(authenticated_client, application_id)
+
+    response = await authenticated_client.post(f"/applications/{application_id}/deploy")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "A deployment of this application is in progress"
+    }
+    deployment_runner.start.assert_called_once_with(uuid.UUID(first_id))
+
+
+# The statuses of a deployment that succeeds, in the order it goes through them
+SUCCESSFUL_PATH = (
+    DeploymentStatus.PENDING,
+    DeploymentStatus.CLONING,
+    DeploymentStatus.BUILDING,
+    DeploymentStatus.DEPLOYING,
+    DeploymentStatus.HEALTH_CHECKING,
+    DeploymentStatus.SUCCESS,
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", list(DeploymentStatus), ids=str)
+async def test_an_application_deploys_again_once_its_deployment_has_finished(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+    status: DeploymentStatus,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    deployment = await test_db_session.get_one(
+        DeploymentModel, uuid.UUID(await deploy(authenticated_client, application_id))
+    )
+    # A failure or a cancellation may follow the pending status at once
+    if status in SUCCESSFUL_PATH:
+        path = SUCCESSFUL_PATH[1 : SUCCESSFUL_PATH.index(status) + 1]
+    else:
+        path = (status,)
+    for step in path:
+        deployment.status = step
+        await test_db_session.commit()
+
+    response = await authenticated_client.post(f"/applications/{application_id}/deploy")
+
+    assert response.status_code == (202 if status in TERMINAL_STATUSES else 409)
+
+
+@pytest.mark.anyio
+async def test_of_two_simultaneous_deploy_requests_one_is_refused(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    async def session_per_request() -> AsyncGenerator[AsyncSession, None]:
+        async with committed_session_factory() as session:
+            yield session
+
+    # Each request has a session, and so a transaction, of its own, as in the
+    # API; the application's owner makes both
+    owner_id = committed_application.project.organization.owner_id
+    app.dependency_overrides[get_db_session] = session_per_request
+    app.dependency_overrides[get_current_session] = lambda: {"user_id": owner_id}
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost:8080"
+        ) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post(f"/applications/{committed_application.id}/deploy")
+                    for _ in range(2)
+                )
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(get_current_session, None)
+
+    assert sorted(response.status_code for response in responses) == [202, 409]
+    async with committed_session_factory() as session:
+        deployments = await session.scalar(
+            select(func.count()).select_from(DeploymentModel)
+        )
+    assert deployments == 1
 
 
 @pytest.mark.anyio
@@ -299,16 +397,14 @@ async def test_deleting_an_application_removes_its_deployments_logs(
     authenticated_client: AsyncClient,
     application_create_test: Response,
     test_db_session: AsyncSession,
+    finish_deployment: Callable[[str], Awaitable[None]],
 ) -> None:
     application_id = application_create_test.json()["id"]
-    logs = [
-        await write_log(
-            test_db_session,
-            await deploy(authenticated_client, application_id),
-            "#1 first",
-        )
-        for _ in range(2)
-    ]
+    logs = []
+    for _ in range(2):
+        deployment_id = await deploy(authenticated_client, application_id)
+        logs.append(await write_log(test_db_session, deployment_id, "#1 first"))
+        await finish_deployment(deployment_id)
 
     response = await authenticated_client.delete(f"/applications/{application_id}")
 

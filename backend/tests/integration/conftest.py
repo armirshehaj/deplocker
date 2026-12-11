@@ -22,6 +22,8 @@ from app.models import (
     UserModel,
 )
 from app.schemas.applications import ApplicationResponse
+from app.schemas.deployments import DeploymentStatus
+from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectResponse
 from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.deplocker_auth import generate_jwt
@@ -121,7 +123,8 @@ async def committed_application(
     committed_session_factory: async_sessionmaker[AsyncSession],
 ) -> ApplicationModel:
     """An application, committed with the user, organization and project it
-    belongs to, so that separate sessions can each read it."""
+    belongs to, so that separate sessions can each read it. The user owns the
+    organization, as a member with the owner's role."""
     async with committed_session_factory() as session:
         owner = UserModel(
             username="deployer",
@@ -153,9 +156,34 @@ async def committed_application(
             domain="storefront.deplocker.com",
         )
         session.add(application)
+        await session.flush()
+        session.add(
+            OrganizationMembersModel(
+                user_id=owner.id,
+                organization_id=organization.id,
+                role=OrganizationRole.OWNER,
+            )
+        )
         await session.commit()
 
         return application
+
+
+@pytest.fixture
+def finish_deployment(
+    test_db_session: AsyncSession,
+) -> Callable[[str], Awaitable[None]]:
+    """Records a deployment as failed, given its id, so that its application
+    can be deployed again."""
+
+    async def finish(deployment_id: str) -> None:
+        deployment = await test_db_session.get_one(
+            DeploymentModel, uuid.UUID(deployment_id)
+        )
+        deployment.status = DeploymentStatus.FAILED
+        await test_db_session.commit()
+
+    return finish
 
 
 @pytest.fixture()

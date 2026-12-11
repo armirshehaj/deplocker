@@ -66,15 +66,15 @@ class DeploymentPipeline:
         application `failed` without one. A record another writer finished or deleted
         meanwhile is left as it is."""
         async with self.session_factory() as session:
-            deployment = await session.get_one(DeploymentModel, deployment_id)
-            application = await session.get_one(
-                ApplicationModel, deployment.application_id
-            )
             # Whether the deployment has begun replacing the application's
             # container: from then on, the container is this deployment's own
             replacing = False
             failure: str | None = None
             try:
+                deployment = await session.get_one(DeploymentModel, deployment_id)
+                application = await session.get_one(
+                    ApplicationModel, deployment.application_id
+                )
                 deployment.status = DeploymentStatus.CLONING
                 await session.commit()
                 async with deployment_workspace() as workspace:

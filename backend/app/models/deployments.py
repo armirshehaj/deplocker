@@ -1,13 +1,26 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, func, inspect
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    func,
+    inspect,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.core.database import Base
 from app.schemas.deployments import DeploymentStatus
 from app.utils.deployments.transitions import InvalidTransitionError, can_transition
+
+# The index that allows an application one deployment in progress at a time
+IN_PROGRESS_INDEX = "uq_deployments_application_id_in_progress"
 
 
 class DeploymentModel(Base):
@@ -44,9 +57,17 @@ class DeploymentModel(Base):
 
     application: Mapped["ApplicationModel"] = relationship(back_populates="deployments")  # type: ignore[name-defined]
 
-    # Serves an application's deployments, most recent first
     __table_args__ = (
+        # Serves an application's deployments, most recent first
         Index("ix_deployments_app_started", "application_id", "started_at"),
+        # Unique among the deployments that have not finished: the condition
+        # names TERMINAL_STATUSES as the column stores them, by member name
+        Index(
+            IN_PROGRESS_INDEX,
+            "application_id",
+            unique=True,
+            postgresql_where=text("status NOT IN ('SUCCESS', 'FAILED', 'CANCELLED')"),
+        ),
     )
 
     # The status is the row's version: an UPDATE or DELETE applies only while the

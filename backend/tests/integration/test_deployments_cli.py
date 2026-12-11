@@ -2,11 +2,11 @@ import uuid
 
 import anyio
 import pytest
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from typer.testing import CliRunner, Result
 
 from app.cli import app
-from app.models import ApplicationModel
+from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
 from app.utils.docker.names import container_name, image_tag
 from tests.database import TEST_DB_URL
@@ -140,6 +140,23 @@ async def test_run_of_a_deployment_that_fails(
     assert error.format(image=image) in result.stderr
     assert f"Status      {DeploymentStatus.FAILED}" in result.stdout
     assert f"Application {application_status}" in result.stdout
+
+
+async def test_run_during_a_deployment_of_the_application(
+    committed_application: ApplicationModel,
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with committed_session_factory() as session:
+        session.add(DeploymentModel(application_id=committed_application.id))
+        await session.commit()
+
+    result = await invoke("deployments", "run", str(committed_application.id))
+
+    assert result.exit_code == 1
+    assert (
+        f"Application {committed_application.id} has a deployment in progress"
+        in result.stderr
+    )
 
 
 async def test_run_of_an_application_that_does_not_exist() -> None:

@@ -274,7 +274,10 @@ One row per attempt to deploy an application.
   fails after it started. The log itself is not stored in the database.
 
 An index on `application_id` and `started_at` keeps listing an application's
-most recent deployments fast.
+most recent deployments fast. A unique index on `application_id`, over the
+deployments that have not finished, gives an application one deployment in
+progress at a time: a request for another while one runs is refused, even when
+two arrive together.
 
 ## Updating the diagram
 

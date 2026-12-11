@@ -9,7 +9,7 @@ from app.core.docker import docker_client
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
 from app.schemas.deployments import DeploymentStatus, LogLine
-from app.services.deployment import DeploymentService
+from app.services.deployment import DeploymentInProgressError, DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.docker import DockerService
 from app.services.git import GitService
@@ -40,9 +40,13 @@ async def run(
                     f"No application {application_id}", fg=typer.colors.RED, err=True
                 )
                 raise typer.Exit(1)
-            deployment = await DeploymentService(session).create_deployment(
-                application_id
-            )
+            try:
+                deployment = await DeploymentService(session).create_deployment(
+                    application_id
+                )
+            except DeploymentInProgressError as error:
+                typer.secho(str(error), fg=typer.colors.RED, err=True)
+                raise typer.Exit(1) from error
 
         started = time.perf_counter()
         async with docker_client() as client:

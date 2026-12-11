@@ -7,6 +7,7 @@ import pytest
 from app.utils.deployments.logs import (
     DeploymentLogWriter,
     InvalidLogOffsetError,
+    log_size,
     read_log,
     remove_logs,
 )
@@ -127,3 +128,11 @@ def test_removing_logs_leaves_out_those_never_created(tmp_path: Path) -> None:
 
     assert kept.exists()
     assert not removed.exists()
+
+
+def test_a_log_that_cannot_be_read_has_no_size(tmp_path: Path) -> None:
+    # A file stands where the log's directory should be
+    directory = tmp_path / "logs"
+    directory.touch()
+
+    assert log_size(str(directory / "deployment.log")) is None

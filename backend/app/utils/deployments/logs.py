@@ -123,12 +123,13 @@ async def deployment_log_uris(
 
 
 def log_size(path: str | None) -> int | None:
-    """The size in bytes of a log file, or None when it was never created."""
+    """The size in bytes of a log file, or None when it was never created or
+    cannot be read."""
     if path is None:
         return None
     try:
         return Path(path).stat().st_size
-    except FileNotFoundError:
+    except OSError:
         return None
 
 

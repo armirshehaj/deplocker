@@ -33,9 +33,11 @@ async def resources(
     authenticated_client: AsyncClient,
     project_factory: Callable[..., Awaitable[Response]],
     application_create_test: Response,
+    finish_deployment: Callable[[str], Awaitable[None]],
 ) -> dict[str, uuid.UUID]:
     """One resource of each kind in the test user's default organization. The
-    project is not the application's, so deleting it cascades to nothing."""
+    project is not the application's, so deleting it cascades to nothing. The
+    deployment has finished, so the application can be deployed again."""
     project_response = await project_factory(
         name="Disposable", description="Has no applications."
     )
@@ -43,6 +45,7 @@ async def resources(
         f"/applications/{application_create_test.json()['id']}/deploy"
     )
     assert deployment_response.status_code == 202
+    await finish_deployment(deployment_response.json()["id"])
 
     return {
         "projects": uuid.UUID(project_response.json()["id"]),

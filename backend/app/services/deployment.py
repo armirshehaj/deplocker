@@ -3,15 +3,21 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.deployments import DeploymentModel
+from app.models.deployments import IN_PROGRESS_INDEX, DeploymentModel
 from app.schemas.deployments import LogLine
+from app.utils.database.constraints import violated_constraint
 from app.utils.deployments.logs import read_log, remove_logs
 from app.utils.organizations.membership import (
     get_member_deployment,
     select_member_deployments,
 )
+
+
+class DeploymentInProgressError(Exception):
+    """The application has a deployment that has not finished."""
 
 
 class DeploymentService:
@@ -21,10 +27,22 @@ class DeploymentService:
     async def create_deployment(self, application_id: uuid.UUID) -> DeploymentModel:
         """Records a new deployment of an application, pending until a pipeline
         runs it. The caller has checked that the application exists and may be
-        deployed by whoever asks."""
+        deployed by whoever asks.
+
+        Raises DeploymentInProgressError while another deployment of the
+        application has not finished. IN_PROGRESS_INDEX decides rather than a
+        lookup beforehand, so of two simultaneous requests, one fails."""
         new_deployment = DeploymentModel(application_id=application_id)
         self.db_session.add(new_deployment)
-        await self.db_session.commit()
+        try:
+            await self.db_session.commit()
+        except IntegrityError as error:
+            if violated_constraint(error) != IN_PROGRESS_INDEX:
+                raise
+            await self.db_session.rollback()
+            raise DeploymentInProgressError(
+                f"Application {application_id} has a deployment in progress"
+            ) from error
         await self.db_session.refresh(new_deployment)
         return new_deployment
 

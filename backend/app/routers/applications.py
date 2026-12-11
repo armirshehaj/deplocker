@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -14,7 +14,7 @@ from app.schemas.applications import (
 )
 from app.schemas.deployments import DeploymentResponse
 from app.schemas.organizations import OrganizationRole
-from app.services.deployment import DeploymentService
+from app.services.deployment import DeploymentInProgressError, DeploymentService
 from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
 from app.utils.deployments.logs import deployment_log_uris, remove_logs
@@ -141,7 +141,15 @@ async def deploy_application(
     runner: DeploymentRunner = Depends(get_deployment_runner),
 ) -> DeploymentModel:
     application = await get_member_application(db_session, auth_session["user_id"], id)
-    deployment = await DeploymentService(db_session).create_deployment(application.id)
+    try:
+        deployment = await DeploymentService(db_session).create_deployment(
+            application.id
+        )
+    except DeploymentInProgressError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A deployment of this application is in progress",
+        ) from error
     runner.start(deployment.id)
 
     return deployment
