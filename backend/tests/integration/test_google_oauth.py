@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.conf import settings
 from app.models import UserModel
 from app.schemas.auth import UserRole
+from app.utils.auth.shared import OAUTH_STATE_COOKIE
+from tests.oauth_browser import call_back
 
 GOOGLE_USER = {
     "email": "oauth.user@gmail.com",
@@ -59,15 +61,12 @@ async def test_google_callback_creates_new_user(
             new=AsyncMock(return_value=GOOGLE_USER),
         ),
     ):
-        response = await client.get(
-            "/auth/google/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "google", code="valid-auth-code")
 
     assert response.status_code == 307
     assert response.headers["location"] == settings.FRONTEND_URL
     assert "session_id" in response.cookies
+    assert OAUTH_STATE_COOKIE not in client.cookies
 
     db_user = await test_db_session.scalar(
         select(UserModel).where(UserModel.email == GOOGLE_USER["email"])
@@ -97,16 +96,8 @@ async def test_google_callback_existing_user_does_not_duplicate(
             "app.routers.auth.google_oauth.fetch_google_user_info", new=mock_user_info
         ),
     ):
-        first = await client.get(
-            "/auth/google/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
-        second = await client.get(
-            "/auth/google/callback",
-            params={"code": "another-valid-code"},
-            follow_redirects=False,
-        )
+        first = await call_back(client, "google", code="valid-auth-code")
+        second = await call_back(client, "google", code="another-valid-code")
 
     assert first.status_code == 307
     assert second.status_code == 307
@@ -146,11 +137,7 @@ async def test_google_callback_confirms_unconfirmed_account(
             new=AsyncMock(return_value=GOOGLE_USER),
         ),
     ):
-        response = await client.get(
-            "/auth/google/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "google", code="valid-auth-code")
 
     assert response.status_code == 307
     db_user = await test_db_session.scalar(
@@ -170,11 +157,7 @@ async def test_google_callback_missing_access_token(client: AsyncClient) -> None
         "app.routers.auth.google_oauth.fetch_google_access_token",
         new=AsyncMock(return_value={}),
     ):
-        response = await client.get(
-            "/auth/google/callback",
-            params={"code": "bad-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "google", code="bad-auth-code")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "google_token_exchange_failed"
@@ -192,11 +175,7 @@ async def test_google_callback_missing_email(client: AsyncClient) -> None:
             new=AsyncMock(return_value={"name": "No Email"}),
         ),
     ):
-        response = await client.get(
-            "/auth/google/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "google", code="valid-auth-code")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "google_email_missing"
@@ -224,11 +203,7 @@ async def test_google_callback_rejects_unverified_email(
             new=AsyncMock(return_value=unverified),
         ),
     ):
-        response = await client.get(
-            "/auth/google/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "google", code="valid-auth-code")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "google_email_unverified"
@@ -244,11 +219,7 @@ async def test_google_callback_rejects_unverified_email(
 async def test_google_callback_consent_declined(client: AsyncClient) -> None:
     """Cancelling on the consent screen returns an `error` and no `code`."""
 
-    response = await client.get(
-        "/auth/google/callback",
-        params={"error": "access_denied"},
-        follow_redirects=False,
-    )
+    response = await call_back(client, "google", error="access_denied")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "access_denied"
@@ -256,7 +227,7 @@ async def test_google_callback_consent_declined(client: AsyncClient) -> None:
 
 @pytest.mark.anyio
 async def test_google_callback_without_code(client: AsyncClient) -> None:
-    response = await client.get("/auth/google/callback", follow_redirects=False)
+    response = await call_back(client, "google")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "missing_code"
