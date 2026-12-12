@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 import uuid
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -24,6 +26,9 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+OAUTH_STATE_COOKIE = "oauth_state"
+OAUTH_STATE_TTL = timedelta(minutes=10)
 
 
 async def _add_default_organization(db_session: AsyncSession, user: UserModel) -> None:
@@ -93,12 +98,52 @@ async def get_current_session(request: Request) -> dict[str, Any]:
     return SessionData.model_validate_json(session_data).model_dump(mode="json")
 
 
+def oauth_authorize_redirect(
+    authorize_url: str, params: dict[str, str]
+) -> RedirectResponse:
+    """Sends the browser to the provider's consent screen with a fresh `state`,
+    and keeps a copy in a cookie so the callback can tell this browser started
+    the login."""
+    state = secrets.token_urlsafe(32)
+    response = RedirectResponse(
+        f"{authorize_url}?{urlencode(params | {'state': state})}"
+    )
+    response.set_cookie(
+        OAUTH_STATE_COOKIE,
+        state,
+        httponly=True,
+        secure=settings.ENVIRONMENT != "dev",
+        # The provider sends the browser back from its own site, a navigation
+        # strict would withhold the cookie from.
+        samesite="lax",
+        expires=int(OAUTH_STATE_TTL.total_seconds()),
+    )
+    return response
+
+
+def oauth_state_matches(request: Request, state: str | None) -> bool:
+    """Whether a callback carries the `state` this browser was given, which shows
+    the login started here rather than at a link someone else sent."""
+    expected = request.cookies.get(OAUTH_STATE_COOKIE)
+    if not state or not expected:
+        return False
+    return secrets.compare_digest(state.encode(), expected.encode())
+
+
+def _end_oauth_login(response: RedirectResponse) -> RedirectResponse:
+    """Spends the login's `state`, whatever the callback's outcome."""
+    response.delete_cookie(OAUTH_STATE_COOKIE)
+    return response
+
+
 def oauth_failure_redirect(reason: str) -> RedirectResponse:
     """OAuth callbacks are browser navigations, so failures go back to the login
     page as a query parameter rather than rendering an API error body."""
     # `reason` can carry a provider-supplied error, so keep it to an opaque slug.
     code = re.sub(r"[^a-z_]", "", reason.lower())[:40] or "unknown_error"
-    return RedirectResponse(f"{settings.FRONTEND_URL}/login?error={code}")
+    return _end_oauth_login(
+        RedirectResponse(f"{settings.FRONTEND_URL}/login?error={code}")
+    )
 
 
 async def _unique_username(db_session: AsyncSession, base: str) -> str:
@@ -185,4 +230,6 @@ async def get_or_create_oauth_user(
 
 
 async def oauth_login_redirect(db_user: UserModel) -> RedirectResponse:
-    return await _login_response(db_user, RedirectResponse(settings.FRONTEND_URL))
+    return await _login_response(
+        db_user, _end_oauth_login(RedirectResponse(settings.FRONTEND_URL))
+    )
