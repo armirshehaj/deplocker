@@ -1,8 +1,8 @@
-"""Each organization role holds the powers of those below it: a MEMBER reads
-and deploys, an ADMIN also creates and changes projects and applications, and
-an OWNER also deletes them and their deployments. A member below the required
-role gets a 403 rather than a 404: they can already read the resource, so there
-is nothing to hide."""
+"""Each organization role holds the powers of those below it: a MEMBER reads,
+deploys and cancels deployments, an ADMIN also creates and changes projects and
+applications, and an OWNER also deletes them and their deployments. A member
+below the required role gets a 403 rather than a 404: they can already read the
+resource, so there is nothing to hide."""
 
 import uuid
 from collections.abc import Awaitable, Callable
@@ -120,6 +120,25 @@ async def test_any_member_can_deploy(
 
     response = await authenticated_client.post(
         f"/applications/{resources['applications']}/deploy"
+    )
+    assert response.status_code == 202
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", list(OrganizationRole))
+async def test_any_member_can_cancel(
+    authenticated_client: AsyncClient,
+    resources: dict[str, uuid.UUID],
+    assign_role: Callable[[OrganizationRole], Awaitable[None]],
+    role: OrganizationRole,
+) -> None:
+    await assign_role(role)
+    deployment = await authenticated_client.post(
+        f"/applications/{resources['applications']}/deploy"
+    )
+
+    response = await authenticated_client.post(
+        f"/deployments/{deployment.json()['id']}/cancel"
     )
     assert response.status_code == 202
 

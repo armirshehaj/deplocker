@@ -41,6 +41,11 @@ class DeploymentModel(Base):
         DateTime, default=func.now(), server_default=func.now()
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # When a cancel was asked for: the pipeline running the deployment then stops,
+    # cleans up and records it cancelled
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
     commit_hash: Mapped[str] = mapped_column(String(40), nullable=True)
     commit_subject: Mapped[str | None] = mapped_column(Text, nullable=True)
 

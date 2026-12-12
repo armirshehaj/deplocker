@@ -9,7 +9,11 @@ from app.core.docker import docker_client
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
 from app.schemas.deployments import DeploymentStatus, LogLine
-from app.services.deployment import DeploymentInProgressError, DeploymentService
+from app.services.deployment import (
+    DeploymentFinishedError,
+    DeploymentInProgressError,
+    DeploymentService,
+)
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.docker import DockerService
 from app.services.git import GitService
@@ -117,6 +121,10 @@ async def show(
     typer.echo(f"Started     {deployment.started_at:%Y-%m-%d %H:%M:%S}")
     if deployment.completed_at is not None:
         typer.echo(f"Completed   {deployment.completed_at:%Y-%m-%d %H:%M:%S}")
+    if deployment.cancel_requested_at is not None:
+        typer.echo(
+            f"Cancel      requested {deployment.cancel_requested_at:%Y-%m-%d %H:%M:%S}"
+        )
     if deployment.commit_hash is not None:
         typer.echo(f"Commit      {deployment.commit_hash}")
         typer.echo(f"Subject     {deployment.commit_subject}")
@@ -126,6 +134,36 @@ async def show(
         typer.echo(f"Container   {deployment.container_id}")
     if deployment.error_message is not None:
         typer.echo(f"Error       {deployment.error_message}")
+
+
+@app.command()
+@async_command
+async def cancel(
+    deployment_id: Annotated[uuid.UUID, typer.Argument(help="The deployment's id.")],
+) -> None:
+    """Cancel a deployment in progress, as a client does: the pipeline running
+    it, in the API or in `deplocker deployments run`, notices within a second,
+    cleans up and records it cancelled. A deployment that has finished prints
+    the error and exits with status 1."""
+    async with (
+        database_session_factory() as session_factory,
+        session_factory() as session,
+    ):
+        deployment = await session.get(DeploymentModel, deployment_id)
+        if deployment is None:
+            typer.secho(f"No deployment {deployment_id}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+        try:
+            await DeploymentService(session).cancel_deployment(deployment)
+        except DeploymentFinishedError as error:
+            typer.secho(str(error), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from error
+
+    typer.echo(f"Deployment  {deployment.id}")
+    typer.echo(f"Status      {deployment.status}")
+    typer.echo(
+        f"Cancel      requested {deployment.cancel_requested_at:%Y-%m-%d %H:%M:%S}"
+    )
 
 
 @app.command()

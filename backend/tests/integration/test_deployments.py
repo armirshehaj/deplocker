@@ -14,6 +14,7 @@ from app.core.database import get_db_session
 from app.main import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
+from app.services.deployment import DeploymentFinishedError, DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
@@ -380,11 +381,13 @@ async def test_deleting_a_deployment_removes_its_log(
     authenticated_client: AsyncClient,
     application_create_test: Response,
     test_db_session: AsyncSession,
+    finish_deployment: Callable[[str], Awaitable[None]],
 ) -> None:
     deployment_id = await deploy(
         authenticated_client, application_create_test.json()["id"]
     )
     log = await write_log(test_db_session, deployment_id, "#1 first")
+    await finish_deployment(deployment_id)
 
     response = await authenticated_client.delete(f"/deployments/{deployment_id}")
 
@@ -417,12 +420,13 @@ async def test_deleting_a_project_removes_its_deployments_logs(
     authenticated_client: AsyncClient,
     application_create_test: Response,
     test_db_session: AsyncSession,
+    finish_deployment: Callable[[str], Awaitable[None]],
 ) -> None:
-    log = await write_log(
-        test_db_session,
-        await deploy(authenticated_client, application_create_test.json()["id"]),
-        "#1 first",
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
     )
+    log = await write_log(test_db_session, deployment_id, "#1 first")
+    await finish_deployment(deployment_id)
 
     response = await authenticated_client.delete(
         f"/projects/{application_create_test.json()['project_id']}"
@@ -430,3 +434,121 @@ async def test_deleting_a_project_removes_its_deployments_logs(
 
     assert response.status_code == 204
     assert not log.path.exists()
+
+
+@pytest.mark.anyio
+async def test_a_cancel_of_a_deployment_in_progress_is_recorded_once(
+    authenticated_client: AsyncClient, application_create_test: Response
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+
+    first = await authenticated_client.post(f"/deployments/{deployment_id}/cancel")
+    second = await authenticated_client.post(f"/deployments/{deployment_id}/cancel")
+
+    assert first.status_code == 202
+    deployment = first.json()
+    # The pipeline records the deployment cancelled, once it has stopped
+    assert deployment["status"] == "pending"
+    assert deployment["cancel_requested_at"] is not None
+    assert deployment["completed_at"] is None
+    assert second.status_code == 202
+    assert second.json()["cancel_requested_at"] == deployment["cancel_requested_at"]
+
+
+@pytest.mark.anyio
+async def test_a_finished_deployment_is_not_cancelled(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    finish_deployment: Callable[[str], Awaitable[None]],
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    await finish_deployment(deployment_id)
+
+    response = await authenticated_client.post(f"/deployments/{deployment_id}/cancel")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "The deployment has already finished"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "meanwhile",
+    [DeploymentStatus.CLONING, DeploymentStatus.FAILED, None],
+    ids=["moved-on", "finished", "deleted"],
+)
+async def test_a_cancel_reads_a_deployment_that_changed_meanwhile_again(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_deployment_id: uuid.UUID,
+    meanwhile: DeploymentStatus | None,
+) -> None:
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, committed_deployment_id)
+        # The deployment moves on, finishes or is deleted after the cancel has
+        # read it
+        async with committed_session_factory() as other_session:
+            changed = await other_session.get_one(
+                DeploymentModel, committed_deployment_id
+            )
+            if meanwhile is None:
+                await other_session.delete(changed)
+            else:
+                changed.status = meanwhile
+            await other_session.commit()
+
+        service = DeploymentService(session)
+        finished = meanwhile is None or meanwhile in TERMINAL_STATUSES
+        if finished:
+            with pytest.raises(DeploymentFinishedError):
+                await service.cancel_deployment(deployment)
+        else:
+            await service.cancel_deployment(deployment)
+
+    async with committed_session_factory() as session:
+        recorded = await session.get(DeploymentModel, committed_deployment_id)
+    if meanwhile is None:
+        assert recorded is None
+    else:
+        assert recorded is not None
+        assert recorded.status == meanwhile
+        assert (recorded.cancel_requested_at is None) == finished
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("resource", "detail"),
+    [
+        ("deployments", "The deployment is in progress; cancel it first"),
+        (
+            "applications",
+            "A deployment of this application is in progress; cancel it first",
+        ),
+        ("projects", "A deployment in this project is in progress; cancel it first"),
+    ],
+)
+async def test_nothing_that_holds_a_deployment_in_progress_is_deleted(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+    resource: str,
+    detail: str,
+) -> None:
+    application = application_create_test.json()
+    deployment_id = await deploy(authenticated_client, application["id"])
+    # A deployment whose cancel was requested is in progress until its pipeline
+    # has stopped
+    await authenticated_client.post(f"/deployments/{deployment_id}/cancel")
+    ids = {
+        "deployments": deployment_id,
+        "applications": application["id"],
+        "projects": application["project_id"],
+    }
+
+    response = await authenticated_client.delete(f"/{resource}/{ids[resource]}")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": detail}
+    assert await test_db_session.get(DeploymentModel, uuid.UUID(deployment_id))

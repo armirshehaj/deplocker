@@ -175,3 +175,61 @@ async def test_show_of_a_deployment_that_does_not_exist() -> None:
 
     assert result.exit_code == 1
     assert f"No deployment {deployment_id}" in result.stderr
+
+
+async def committed_deployment(
+    session_factory: async_sessionmaker[AsyncSession],
+    application_id: uuid.UUID,
+    status: DeploymentStatus = DeploymentStatus.PENDING,
+) -> uuid.UUID:
+    """Commits a deployment of an application, pending or failed, and returns
+    its id."""
+    async with session_factory() as session:
+        deployment = DeploymentModel(application_id=application_id)
+        session.add(deployment)
+        await session.commit()
+        if status != DeploymentStatus.PENDING:
+            deployment.status = status
+            await session.commit()
+        return deployment.id
+
+
+async def test_cancel(
+    committed_application: ApplicationModel,
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deployment_id = await committed_deployment(
+        committed_session_factory, committed_application.id
+    )
+
+    result = await invoke("deployments", "cancel", str(deployment_id))
+
+    assert result.exit_code == 0
+    assert f"Status      {DeploymentStatus.PENDING}" in result.stdout
+    assert "Cancel      requested" in result.stdout
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+    assert deployment.cancel_requested_at is not None
+
+
+async def test_cancel_of_a_finished_deployment(
+    committed_application: ApplicationModel,
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    deployment_id = await committed_deployment(
+        committed_session_factory, committed_application.id, DeploymentStatus.FAILED
+    )
+
+    result = await invoke("deployments", "cancel", str(deployment_id))
+
+    assert result.exit_code == 1
+    assert f"Deployment {deployment_id} has already finished" in result.stderr
+
+
+async def test_cancel_of_a_deployment_that_does_not_exist() -> None:
+    deployment_id = uuid.uuid4()
+
+    result = await invoke("deployments", "cancel", str(deployment_id))
+
+    assert result.exit_code == 1
+    assert f"No deployment {deployment_id}" in result.stderr

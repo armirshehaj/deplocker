@@ -20,9 +20,9 @@ Everything you deploy hangs from a single chain of ownership:
 **organization → project → application → deployment**
 
 - An **organization** is where people work together. Every member holds a
-  role: *members* see everything in it and start deployments, *admins* also
-  shape its projects and applications, and *owners* can delete them,
-  deployments included.
+  role: *members* see everything in it and start and cancel deployments,
+  *admins* also shape its projects and applications, and *owners* can delete
+  them, deployments included.
 - A **project** gathers related applications.
 - An **application** is a single service: where its code lives and how it runs.
 - A **deployment** is one attempt to ship an application, kept on record.

@@ -2,7 +2,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.models.projects import ProjectModel
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectCreate, ProjectFields, ProjectResponse
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.in_progress import deployment_in_progress
 from app.utils.deployments.logs import deployment_log_uris, remove_logs
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
@@ -117,6 +118,13 @@ async def delete(
     ),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
+    if await deployment_in_progress(
+        db_session, ApplicationModel.project_id == project_record.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A deployment in this project is in progress; cancel it first",
+        )
     log_uris = await deployment_log_uris(
         db_session, ApplicationModel.project_id == project_record.id
     )

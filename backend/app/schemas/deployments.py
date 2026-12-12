@@ -26,6 +26,7 @@ class DeploymentResponse(BaseModel):
     status: DeploymentStatus
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    cancel_requested_at: datetime | None = None
     commit_hash: str | None = None
     commit_subject: str | None = None
     image_tag: str | None = None

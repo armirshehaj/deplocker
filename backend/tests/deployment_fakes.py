@@ -1,7 +1,8 @@
 """Stand-ins for the Git and Docker services, for tests of the deployment pipeline
 that need neither a repository nor a Docker daemon. A `Gate` holds them at the
-start of a phase, so a test can look at the deployment meanwhile, and `fail_at`
-has them fail in a phase with the error the real service raises there."""
+start of a phase, so a test can look at the deployment or cancel it meanwhile,
+and `fail_at` has them fail in a phase with the error the real service raises
+there."""
 
 import asyncio
 import secrets
@@ -36,16 +37,17 @@ COMMIT = Commit(
 
 @dataclass
 class Gate:
-    """Holds the fake services at the start of `phase`, if any, until the test
-    opens it: `reached` is set once a service gets there, which then waits for
-    `opened`."""
+    """Holds the fake services the first time they reach the start of `phase`,
+    if any, until the test opens it: `reached` is set once a service gets there,
+    which then waits for `opened`. A cleanup that enters the phase again, by
+    removing the container, passes."""
 
     phase: DeploymentStatus | None = None
     reached: asyncio.Event = field(default_factory=asyncio.Event)
     opened: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def enter(self, phase: DeploymentStatus) -> None:
-        if phase is self.phase:
+        if phase is self.phase and not self.reached.is_set():
             self.reached.set()
             await self.opened.wait()
 

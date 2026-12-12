@@ -113,13 +113,15 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
         "app.main.DockerService", lambda client: AsyncMock(spec=DockerService)
     )
 
-    async def fail_interrupted_deployments(pipeline: DeploymentPipeline) -> int:
-        events.append("interrupted deployments failed")
+    async def finish_interrupted_deployments(pipeline: DeploymentPipeline) -> int:
+        events.append("interrupted deployments finished")
         return 0
 
     monkeypatch.setattr(DeploymentPipeline, "execute", run_until_cancelled)
     monkeypatch.setattr(
-        DeploymentPipeline, "fail_interrupted_deployments", fail_interrupted_deployments
+        DeploymentPipeline,
+        "finish_interrupted_deployments",
+        finish_interrupted_deployments,
     )
 
     async with asyncio.timeout(5), app.router.lifespan_context(app) as state:
@@ -128,7 +130,7 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
         await started.wait()
 
     assert events == [
-        "interrupted deployments failed",
+        "interrupted deployments finished",
         "deployment stopped",
         "Docker client closed",
     ]

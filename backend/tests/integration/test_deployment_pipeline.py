@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus, LogLine
-from app.services.deployment import DeploymentService
+from app.services.deployment import DeploymentInProgressError, DeploymentService
 from app.services.deployment_pipeline import (
+    CANCELLED,
     INTERRUPTED,
     UNEXPECTED_FAILURE,
     DeploymentPipeline,
@@ -87,6 +88,35 @@ async def read_application(
     """The application as the database holds it, read in a new session."""
     async with session_factory() as session:
         return await session.get_one(ApplicationModel, application_id)
+
+
+async def cancel(
+    session_factory: async_sessionmaker[AsyncSession], deployment_id: uuid.UUID
+) -> None:
+    """Requests a deployment's cancel as a client does, in a new session."""
+    async with session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        await DeploymentService(session).cancel_deployment(deployment)
+
+
+def hold_the_cleanup(docker: FakeDockerService) -> tuple[asyncio.Event, asyncio.Event]:
+    """Holds the deployment's second removal of the application's container, its
+    cleanup's, until the second event returned is set; the first is set once that
+    removal starts."""
+    removing, release = asyncio.Event(), asyncio.Event()
+    removals = 0
+    remove = docker.remove_container
+
+    async def remove_once_released(application_id: uuid.UUID) -> bool:
+        nonlocal removals
+        removals += 1
+        if removals == 2:
+            removing.set()
+            await release.wait()
+        return await remove(application_id)
+
+    docker.remove_container = remove_once_released  # type: ignore[method-assign]
+    return removing, release
 
 
 async def advance(
@@ -357,9 +387,6 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
         await gate.reached.wait()
 
     execution.cancel()
-    # The cleanup removes the container again, through the gate of the deploying
-    # phase
-    gate.opened.set()
     with pytest.raises(asyncio.CancelledError):
         await execution
 
@@ -374,6 +401,200 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
     )
     replacing = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
     assert application.status == (AppStatus.FAILED if replacing else AppStatus.CREATED)
+
+
+@pytest.mark.parametrize("phase", PHASES)
+async def test_a_deployment_cancelled_in_any_phase_stops_and_leaves_nothing_behind(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    workspaces: Path,
+    phase: DeploymentStatus,
+) -> None:
+    # The gate stays closed: the deployment stops by itself, once it finds its
+    # record cancelled
+    gate = Gate(phase)
+    docker = FakeDockerService(gate)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    await cancel(committed_session_factory, deployment_id)
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert deployment.error_message == CANCELLED
+    assert not docker.containers
+    assert not any(workspaces.iterdir())
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    replacing = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
+    assert application.status == (AppStatus.FAILED if replacing else AppStatus.CREATED)
+    assert application.container_id is None
+
+
+async def test_a_cancelled_deployment_holds_its_application_until_it_has_stopped(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    # The watch is too slow to notice the cancel: the deployment stops at its next
+    # status, once the gate opens
+    gate = Gate(DeploymentStatus.BUILDING)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory,
+        FakeGitService(gate),
+        FakeDockerService(gate),
+        watch_interval=3600,
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    await cancel(committed_session_factory, deployment_id)
+    with pytest.raises(DeploymentInProgressError):
+        await new_deployment(committed_session_factory, committed_application.id)
+    gate.opened.set()
+    await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    # Once it has stopped, the application deploys again
+    await new_deployment(committed_session_factory, committed_application.id)
+
+
+async def test_a_cancelled_deployment_holds_its_application_while_it_cleans_up(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    docker = FakeDockerService(gate)
+    removing, release = hold_the_cleanup(docker)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    await cancel(committed_session_factory, deployment_id)
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await removing.wait()
+    with pytest.raises(DeploymentInProgressError):
+        await new_deployment(committed_session_factory, committed_application.id)
+    release.set()
+    await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert not docker.containers
+    await new_deployment(committed_session_factory, committed_application.id)
+
+
+async def test_a_cleanup_runs_to_its_end_when_the_api_stops_meanwhile(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    docker = FakeDockerService(gate)
+    removing, release = hold_the_cleanup(docker)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+    await cancel(committed_session_factory, deployment_id)
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await removing.wait()
+
+    execution.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert deployment.error_message == CANCELLED
+    assert not docker.containers
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.FAILED
+
+
+async def test_a_deployment_finished_elsewhere_while_replacing_removes_its_container(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    docker = FakeDockerService(gate)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await gate.reached.wait()
+
+    # As the startup cleanup of an API in another process does
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        deployment.status = DeploymentStatus.FAILED
+        await session.commit()
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message is None
+    assert not docker.containers
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.FAILED
+    assert application.container_id is None
+
+
+async def test_a_deployment_cancelled_before_it_starts_does_nothing(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    docker = FakeDockerService()
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await cancel(committed_session_factory, deployment_id)
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert deployment.error_message == CANCELLED
+    assert deployment.commit_hash is None
+    assert not docker.images
+    assert not caplog.records
 
 
 async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
@@ -446,34 +667,36 @@ async def test_a_deployment_finished_elsewhere_keeps_its_record(
     assert not caplog.records
 
 
-async def test_the_application_changes_only_with_its_deployments_record(
+async def test_a_deployment_cancelled_before_its_success_is_recorded_is_undone(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
 ) -> None:
-    # Another writer finishes the deployment while its health check runs, so the
-    # pipeline's final write, which records the success, is refused
+    # The deployment is cancelled while its health check runs, and its watch is
+    # too slow to notice, so the pipeline's final write, which records the
+    # success, is the one refused
     gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    docker = FakeDockerService(gate)
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+        committed_session_factory, FakeGitService(gate), docker, watch_interval=3600
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
         await gate.reached.wait()
 
-    async with committed_session_factory() as session:
-        deployment = await session.get_one(DeploymentModel, deployment_id)
-        deployment.status = DeploymentStatus.CANCELLED
-        await session.commit()
+    await cancel(committed_session_factory, deployment_id)
     gate.opened.set()
     await execution
 
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert not docker.containers
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert application.status == AppStatus.CREATED
+    assert application.status == AppStatus.FAILED
     assert application.container_id is None
     assert application.image_tag is None
     assert application.last_deployed_at is None
@@ -513,10 +736,14 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def unrecordable(deployment: DeploymentModel, reason: str) -> None:
+    def unrecordable(
+        deployment: DeploymentModel, status: DeploymentStatus, reason: str
+    ) -> None:
         raise RuntimeError("The record cannot be written")
 
-    monkeypatch.setattr(DeploymentPipeline, "_mark_failed", staticmethod(unrecordable))
+    monkeypatch.setattr(
+        DeploymentPipeline, "_mark_finished", staticmethod(unrecordable)
+    )
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
@@ -532,7 +759,7 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
 
     deployment = await read_deployment(committed_session_factory, deployment_id)
     assert deployment.status == DeploymentStatus.BUILDING
-    assert f"Deployment {deployment_id}: its failure was not recorded" in caplog.text
+    assert f"Deployment {deployment_id}: its end was not recorded" in caplog.text
     assert "The record cannot be written" in caplog.text
 
 
@@ -567,7 +794,7 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     if phase is not DeploymentStatus.PENDING:
         await advance(committed_session_factory, unfinished_id, phase)
 
-    assert await pipeline.fail_interrupted_deployments() == 1
+    assert await pipeline.finish_interrupted_deployments() == 1
 
     unfinished = await read_deployment(committed_session_factory, unfinished_id)
     assert unfinished.status == DeploymentStatus.FAILED
@@ -587,6 +814,26 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     )
 
 
+async def test_a_deployment_left_unfinished_after_its_cancel_is_recorded_cancelled(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await advance(committed_session_factory, deployment_id, DeploymentStatus.BUILDING)
+    await cancel(committed_session_factory, deployment_id)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), FakeDockerService()
+    )
+
+    assert await pipeline.finish_interrupted_deployments() == 1
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.CANCELLED
+    assert deployment.error_message == CANCELLED
+
+
 async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
@@ -594,17 +841,19 @@ async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     attempts = 0
-    mark_failed = DeploymentPipeline._mark_failed
+    mark_finished = DeploymentPipeline._mark_finished
 
-    def unrecordable_once(deployment: DeploymentModel, reason: str) -> None:
+    def unrecordable_once(
+        deployment: DeploymentModel, status: DeploymentStatus, reason: str
+    ) -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise RuntimeError("The record cannot be written")
-        mark_failed(deployment, reason)
+        mark_finished(deployment, status, reason)
 
     monkeypatch.setattr(
-        DeploymentPipeline, "_mark_failed", staticmethod(unrecordable_once)
+        DeploymentPipeline, "_mark_finished", staticmethod(unrecordable_once)
     )
     # Each application has one deployment in progress at most
     async with committed_session_factory() as session:
@@ -628,7 +877,7 @@ async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
     )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
-        assert await pipeline.fail_interrupted_deployments() == 1
+        assert await pipeline.finish_interrupted_deployments() == 1
 
     statuses = [
         (await read_deployment(committed_session_factory, i)).status for i in ids
@@ -636,4 +885,4 @@ async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
     assert sorted(statuses) == sorted(
         [DeploymentStatus.PENDING, DeploymentStatus.FAILED]
     )
-    assert "its failure was not recorded" in caplog.text
+    assert "its end was not recorded" in caplog.text
