@@ -4,14 +4,15 @@
 
 Deplocker is a self-hosted platform for running containerized applications on a
 server of your own. Describe an application once (where its code lives, which
-branch to follow, the Dockerfile that builds it, the port it listens on, its
-environment and its domain) and Deplocker is meant to carry it the rest of the
-way, from a commit to a running container.
+branch to deploy, the Dockerfile that builds it, the port it listens on, its
+environment and its domain), and each deployment you ask for carries it the
+rest of the way, from a commit to a running container.
 
-That last stretch is still being paved. What stands today is everything around
-it: accounts and sign-in, organizations and their members, projects,
-application settings, and a record of every deployment. The pipeline that
-clones, builds and runs is the work in progress.
+Today it handles accounts and sign-in, organizations and their members,
+projects and applications, and the deployments that clone, build and run an
+application, each kept on record. Still to come is the way in: routing each
+application's domain to its container, which for now only the API and the
+other deployed applications can reach.
 
 ## How it fits together
 
@@ -29,6 +30,88 @@ Everything you deploy hangs from a single chain of ownership:
 
 You sign in with an email and a password, with Google or GitHub, or with a
 passkey.
+
+## Deploying an application
+
+A deployment takes an application from its repository to a running container.
+It starts when you ask for one and goes through four phases, each recorded as
+it starts, so you can follow it as it goes:
+
+1. **Cloning** fetches the latest commit of the application's branch and finds
+   its Dockerfile.
+2. **Building** builds an image from that commit with BuildKit, and writes the
+   build's output to the deployment's log line by line as it arrives, up to
+   10 MiB.
+3. **Deploying** stops and removes the application's container, then starts
+   one from the new image, with the application's environment variables and
+   its memory and CPU limits.
+4. **Health checking** waits until the new container accepts connections on
+   the application's port.
+
+The deployment then records `success`, and the application records the
+container it now runs. That container publishes no port on the host. It joins
+the `deplocker-net` network, where the API and the other deployed applications
+reach it by its name, `deplocker-app-<application-id>`; every deployed
+application shares that network, whichever organization owns it. An
+application has one deployment in progress at a time, and a request for another
+meanwhile is refused.
+
+Over the API, `POST /applications/{id}/deploy` starts a deployment and answers
+at once with its record, and `GET /deployments/{id}` shows how far it has come.
+`GET /deployments/{id}/logs?offset=N` returns the lines of its log after byte
+`N`, starting from 0: each answer gives the `next_offset` to ask from next, and
+says when the log is `complete`.
+
+When a phase fails, the deployment records `failed`, with the reason in its
+`error_message`: the error of the Git or Docker step, such as a branch that
+does not exist or a container that exited. A failed build's own diagnosis is in
+the log. The deployment then removes its workspace, where the repository was
+cloned, and the container it started; the image it built stays on the server.
+A failure before the deploying phase leaves the running container as it was. A
+later one leaves the application `failed`, with no container, since its
+previous container is already gone.
+
+`POST /deployments/{id}/cancel` stops a deployment within about a second. It
+cleans up as a failure does, with the same effect on the running container,
+then records `cancelled`. If the API itself stops while a deployment runs, the
+deployment records `failed`, as interrupted, and cleans up the same way.
+
+Every redeploy takes the application down, from the old container's stop until
+the new one serves. Redeploying without that gap is planned.
+
+From the terminal, `deplocker deployments run` deploys an application through
+the same pipeline and shows it as a client polling the deployment sees it: each
+new status, the build's output, then a summary. A short phase can pass between
+two polls unseen, as health checking does below, between `deploying` and
+`success`. [Trying an operation by hand](#trying-an-operation-by-hand) explains
+where the command runs.
+
+```sh
+docker compose exec api deplocker deployments run <application-id>
+```
+
+```text
+pending
+cloning
+building
+  #1 [internal] load build definition from Dockerfile
+  …
+deploying
+success
+
+Deployment  1db0525a-2dc7-47e4-91e7-103c4589c9ee
+Status      success
+Commit      23747d9b1faf5562529e10e28369dc3a661db614
+Image       deplocker-app-2e2d21d2-4981-4f7e-89d2-a323965d6c7f:23747d9b1faf5562529e10e28369dc3a661db614
+Container   c76501ddbad85e38819dd154fde98f210774ee7e190b2dd453c81d39fb157be1
+Application running
+Took        3.5s
+```
+
+`deplocker deployments show`, `logs` and `cancel` read a deployment's record,
+read its log and cancel it, given its id. When the API starts, it fails every
+deployment it finds unfinished, so restarting it, as the development stack does
+whenever a backend file changes, fails a deployment the command is running.
 
 ---
 
@@ -282,9 +365,10 @@ gh variable delete CI_RUNNER                   # build and test on GitHub's runn
 1. Checks each part the push changed. Frontend: lint, type check, tests.
    Backend: lint, type check, a check that the migrations match the models,
    and tests. A new branch or a force push checks both.
-2. Removes the backend test stack, even after a failed check, along with any
-   container or image the Docker tests left behind, since a self-hosted runner
-   reuses its workspace and its Docker daemon for the next run.
+2. Removes the backend test stack, even after a failed check, along with the
+   containers the Docker tests left behind and their `deplocker-test-*` images,
+   since a self-hosted runner reuses its workspace and its Docker daemon for
+   the next run.
 3. Builds the `api` and `ui` images and publishes them to the GitHub Container
    Registry, tagged with the commit SHA and `latest`.
 
