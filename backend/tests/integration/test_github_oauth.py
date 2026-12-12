@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.conf import settings
 from app.models import UserModel
 from app.schemas.auth import UserRole
+from app.utils.auth.shared import OAUTH_STATE_COOKIE
+from tests.oauth_browser import call_back
 
 GITHUB_USER = {"login": "octocat", "id": 4711, "name": "Octo Cat", "email": None}
 GITHUB_EMAIL = "octocat@example.com"
@@ -67,15 +69,12 @@ async def test_github_callback_creates_user_with_private_email(
     token_patch, info_patch, email_patch = _patch_github()
 
     with token_patch, info_patch, email_patch:
-        response = await client.get(
-            "/auth/github/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "github", code="valid-auth-code")
 
     assert response.status_code == 307
     assert response.headers["location"] == settings.FRONTEND_URL
     assert "session_id" in response.cookies
+    assert OAUTH_STATE_COOKIE not in client.cookies
 
     db_user = await test_db_session.scalar(
         select(UserModel).where(UserModel.email == GITHUB_EMAIL)
@@ -100,11 +99,7 @@ async def test_github_callback_without_a_profile_name(
     )
 
     with token_patch, info_patch, email_patch:
-        response = await client.get(
-            "/auth/github/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "github", code="valid-auth-code")
 
     assert response.status_code == 307
 
@@ -123,19 +118,11 @@ async def test_github_callback_username_collision(
 
     first = _patch_github(email="first@example.com")
     with first[0], first[1], first[2]:
-        await client.get(
-            "/auth/github/callback",
-            params={"code": "code-one"},
-            follow_redirects=False,
-        )
+        await call_back(client, "github", code="code-one")
 
     second = _patch_github(email="second@example.com")
     with second[0], second[1], second[2]:
-        response = await client.get(
-            "/auth/github/callback",
-            params={"code": "code-two"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "github", code="code-two")
 
     assert response.status_code == 307
 
@@ -151,11 +138,7 @@ async def test_github_callback_missing_access_token(client: AsyncClient) -> None
     token_patch, info_patch, email_patch = _patch_github(token={})
 
     with token_patch, info_patch, email_patch:
-        response = await client.get(
-            "/auth/github/callback",
-            params={"code": "bad-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "github", code="bad-auth-code")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "github_token_exchange_failed"
@@ -173,11 +156,7 @@ async def test_github_callback_provider_failure(client: AsyncClient) -> None:
             new=AsyncMock(side_effect=HTTPException(status_code=502, detail="down")),
         ),
     ):
-        response = await client.get(
-            "/auth/github/callback",
-            params={"code": "valid-auth-code"},
-            follow_redirects=False,
-        )
+        response = await call_back(client, "github", code="valid-auth-code")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "github_unavailable"
@@ -185,11 +164,7 @@ async def test_github_callback_provider_failure(client: AsyncClient) -> None:
 
 @pytest.mark.anyio
 async def test_github_callback_consent_declined(client: AsyncClient) -> None:
-    response = await client.get(
-        "/auth/github/callback",
-        params={"error": "access_denied"},
-        follow_redirects=False,
-    )
+    response = await call_back(client, "github", error="access_denied")
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "access_denied"

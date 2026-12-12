@@ -61,6 +61,8 @@ Four ways in, all ending at `_login_response`: password, Google OAuth2, GitHub O
 
 Passkeys use discoverable credentials, so `POST /auth/passkeys/login` identifies the account from the credential id alone. Both ceremonies are two calls — options, then verification — and the challenge issued by the first is held in Redis for 5 minutes and deleted on use, keyed by user id when registering (there is a session) and by a `passkey_challenge` cookie when logging in (there is not). `WEBAUTHN_RP_ID` scopes a credential to a domain and defaults to the frontend host; the expected origin is `settings.FRONTEND_URL`.
 
+Both OAuth2 logins send the provider a random `state` and keep a copy in an `oauth_state` cookie for 10 minutes. A callback whose `state` differs from the cookie, or arrives without one, returns to the login page with `error=invalid_state`, so only the browser that started a login can finish it. Every callback deletes the cookie, whatever its outcome. The cookie is `samesite=lax` rather than strict: the provider sends the browser back from its own site, and a strict cookie is withheld from that navigation.
+
 ### Data layer
 
 - `Base` (`app/core/database.py`) is the SQLAlchemy declarative base; all models inherit from it and get a `to_dict()` helper.
