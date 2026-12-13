@@ -1,6 +1,5 @@
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import aiodocker
@@ -9,10 +8,11 @@ import pytest
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.cache import redis
 from app.core.docker import docker_client
+from app.main import app
 from app.models import (
     ApplicationModel,
     DeploymentModel,
@@ -22,8 +22,12 @@ from app.models import (
     UserModel,
 )
 from app.schemas.applications import ApplicationResponse
+from app.schemas.deployments import DeploymentStatus
+from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectResponse
+from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.deplocker_auth import generate_jwt
+from app.utils.deployments.runner import get_deployment_runner
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -115,6 +119,74 @@ async def project_create_test(
 
 
 @pytest.fixture()
+async def committed_application(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> ApplicationModel:
+    """An application, committed with the user, organization and project it
+    belongs to, so that separate sessions can each read it. The user owns the
+    organization, as a member with the owner's role."""
+    async with committed_session_factory() as session:
+        owner = UserModel(
+            username="deployer",
+            email="deployer@deplocker.com",
+            full_name="Deployer",
+            password="not-a-real-hash",
+        )
+        session.add(owner)
+        await session.flush()
+
+        organization = OrganizationModel(
+            owner_id=owner.id, name="Deployers", slug="deployers"
+        )
+        project = ProjectModel(
+            organization=organization,
+            name="Shop",
+            slug="shop",
+            description="An online shop.",
+        )
+        application = ApplicationModel(
+            project=project,
+            name="Storefront",
+            slug="storefront",
+            description="The shop's website.",
+            git_url="https://github.com/deployer/storefront",
+            # Not the default, 8000, so a test can tell which port is used
+            port=3000,
+            env_vars={"GREETING": "hello", "WORKERS": "4"},
+            domain="storefront.deplocker.com",
+        )
+        session.add(application)
+        await session.flush()
+        session.add(
+            OrganizationMembersModel(
+                user_id=owner.id,
+                organization_id=organization.id,
+                role=OrganizationRole.OWNER,
+            )
+        )
+        await session.commit()
+
+        return application
+
+
+@pytest.fixture
+def finish_deployment(
+    test_db_session: AsyncSession,
+) -> Callable[[str], Awaitable[None]]:
+    """Records a deployment as failed, given its id, so that its application
+    can be deployed again."""
+
+    async def finish(deployment_id: str) -> None:
+        deployment = await test_db_session.get_one(
+            DeploymentModel, uuid.UUID(deployment_id)
+        )
+        deployment.status = DeploymentStatus.FAILED
+        await test_db_session.commit()
+
+    return finish
+
+
+@pytest.fixture()
 async def foreign_project(test_db_session: AsyncSession) -> ProjectModel:
     """A project in an organization the test user is not a member of."""
     owner = UserModel(
@@ -186,7 +258,7 @@ async def application_factory(
     authenticated_client: AsyncClient, project_create_test: Response
 ) -> Callable[..., Awaitable[Response]]:
     async def create(
-        name: str, description: str, git_url: str, env_vars: dict[str, Any], domain: str
+        name: str, description: str, git_url: str, env_vars: dict[str, str], domain: str
     ) -> Response:
         created_project_id = project_create_test.json()["id"]
         payload = {
@@ -241,7 +313,7 @@ async def application_create_test(
             "POSTGRES_USER": "postgres",
             "POSTGRES_PASSWORD": "cebeda3044e47ac8eb20b0990353a0b87aa62e45d69f8f3b402bff6cd40dedcb",
             "POSTGRES_HOST": "postgres",
-            "POSTGRES_PORT": 5432,
+            "POSTGRES_PORT": "5432",
         },
         "domain": "deplocker-api.armir.dev",
     }
@@ -277,6 +349,16 @@ async def mock_redis() -> AsyncGenerator[None, None]:
     yield
     await fake.aclose()
     redis.client = original
+
+
+@pytest.fixture(autouse=True)
+def deployment_runner() -> Generator[MagicMock, None, None]:
+    """Stands in for the API's deployment runner, which its lifespan creates; it
+    runs none of the deployments it is asked to start."""
+    runner = MagicMock(spec=DeploymentRunner)
+    app.dependency_overrides[get_deployment_runner] = lambda: runner
+    yield runner
+    app.dependency_overrides.pop(get_deployment_runner, None)
 
 
 @pytest.fixture()

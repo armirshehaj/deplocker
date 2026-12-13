@@ -1,18 +1,25 @@
 import uuid
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.models.applications import ApplicationModel
+from app.models.deployments import DeploymentModel
 from app.schemas.applications import (
     ApplicationCreate,
     ApplicationResponse,
     ApplicationUpdate,
 )
+from app.schemas.deployments import DeploymentResponse
 from app.schemas.organizations import OrganizationRole
+from app.services.deployment import DeploymentInProgressError, DeploymentService
+from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.in_progress import deployment_in_progress
+from app.utils.deployments.logs import deployment_log_uris, remove_logs
+from app.utils.deployments.runner import get_deployment_runner
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
     get_member_application,
@@ -122,6 +129,33 @@ async def update_application(
     return app_record
 
 
+@router.post(
+    "/{id}/deploy",
+    summary="Deploy an application in the background",
+    status_code=202,
+    response_model=DeploymentResponse,
+)
+async def deploy_application(
+    id: uuid.UUID,
+    auth_session: dict = Depends(get_current_session),
+    db_session: AsyncSession = Depends(get_db_session),
+    runner: DeploymentRunner = Depends(get_deployment_runner),
+) -> DeploymentModel:
+    application = await get_member_application(db_session, auth_session["user_id"], id)
+    try:
+        deployment = await DeploymentService(db_session).create_deployment(
+            application.id
+        )
+    except DeploymentInProgressError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A deployment of this application is in progress",
+        ) from error
+    runner.start(deployment.id)
+
+    return deployment
+
+
 @router.delete(
     "/{id}",
     status_code=204,
@@ -133,5 +167,15 @@ async def delete_application(
     ),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
+    if await deployment_in_progress(db_session, ApplicationModel.id == app_record.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A deployment of this application is in progress; cancel it first",
+        )
+    log_uris = await deployment_log_uris(
+        db_session, ApplicationModel.id == app_record.id
+    )
+
     await db_session.delete(app_record)
     await db_session.commit()
+    remove_logs(log_uris)

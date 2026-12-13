@@ -11,7 +11,6 @@ class DeploymentStatus(StrEnum):
     # Pipeline steps, in order
     CLONING = "cloning"
     BUILDING = "building"
-    PUSHING = "pushing"  # To an image registry; optional
     DEPLOYING = "deploying"  # Starting the container
     HEALTH_CHECKING = "health_checking"
 
@@ -21,18 +20,31 @@ class DeploymentStatus(StrEnum):
     CANCELLED = "cancelled"  # By the user
 
 
-class DeploymentBase(BaseModel):
+class DeploymentResponse(BaseModel):
     id: uuid.UUID
+    application_id: uuid.UUID
     status: DeploymentStatus
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    cancel_requested_at: datetime | None = None
     commit_hash: str | None = None
     commit_subject: str | None = None
+    image_tag: str | None = None
+    container_id: str | None = None
+    error_message: str | None = None
 
 
-class DeploymentCreate(BaseModel):
-    application_id: uuid.UUID
+class LogLine(BaseModel):
+    """A line of a deployment's output, with the time it was written."""
+
+    logged_at: datetime
+    line: str
 
 
-class DeploymentResponse(DeploymentBase, DeploymentCreate):
-    pass
+class DeploymentLogResponse(BaseModel):
+    """The lines of a deployment's log after the offset asked for. The next read
+    asks for `next_offset`; once `complete` is true, no line follows."""
+
+    lines: list[LogLine]
+    next_offset: int
+    complete: bool

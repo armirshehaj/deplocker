@@ -49,6 +49,18 @@ def test_application_env_vars_dict(
     assert schema_object.env_vars == test_application_create_payload["env_vars"]
 
 
+@pytest.mark.parametrize("value", [False, 4, None, {"beta": True}])
+def test_application_env_vars_not_text(
+    test_application_create_payload: dict[str, Any], value: object
+) -> None:
+    test_application_create_payload["env_vars"] = {"DEBUG": value}
+    with pytest.raises(ValidationError):
+        ApplicationCreate(**test_application_create_payload)
+
+    with pytest.raises(ValidationError):
+        ApplicationUpdate.model_validate({"env_vars": {"DEBUG": value}})
+
+
 def test_application_partial_update() -> None:
     payload = {
         "description": "Easily deploy and scale your dockerized projects",

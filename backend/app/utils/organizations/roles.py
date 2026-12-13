@@ -8,9 +8,9 @@ from app.core.database import get_db_session
 from app.schemas.organizations import OrganizationRole
 from app.utils.auth.shared import get_current_session
 
-# Each role holds every power of the roles ranked below it: a MEMBER reads and
-# deploys, an ADMIN also creates and changes projects and applications, and an
-# OWNER also deletes them and their deployments.
+# Each role holds every power of the roles ranked below it: a MEMBER reads,
+# deploys and cancels deployments, an ADMIN also creates and changes projects and
+# applications, and an OWNER also deletes them and their deployments.
 ROLE_RANKS = {
     OrganizationRole.MEMBER: 0,
     OrganizationRole.ADMIN: 1,

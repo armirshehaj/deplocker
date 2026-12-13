@@ -2,6 +2,8 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.database.constraints import violated_constraint
+
 # The constraints that keep a name or slug unique within its scope (see the
 # models). Any other constraint failing is not a naming conflict.
 NAME_CONSTRAINTS = frozenset(
@@ -24,16 +26,10 @@ async def commit_unless_name_taken(db_session: AsyncSession, detail: str) -> Non
     try:
         await db_session.commit()
     except IntegrityError as exc:
-        if _violated_constraint(exc) not in NAME_CONSTRAINTS:
+        if violated_constraint(exc) not in NAME_CONSTRAINTS:
             raise
 
         await db_session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=detail
         ) from exc
-
-
-def _violated_constraint(exc: IntegrityError) -> str | None:
-    # asyncpg's own error, which names the constraint, is the DBAPI error's cause.
-    cause = exc.orig.__cause__ if exc.orig is not None else None
-    return getattr(cause, "constraint_name", None)

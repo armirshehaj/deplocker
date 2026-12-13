@@ -58,9 +58,13 @@ erDiagram
   deployments {
     UUID id PK
     UUID application_id FK "indexed"
+    DATETIME cancel_requested_at "nullable"
     VARCHAR(40) commit_hash "nullable"
     TEXT commit_subject "nullable"
     DATETIME completed_at "nullable"
+    VARCHAR(64) container_id "nullable"
+    TEXT error_message "nullable"
+    VARCHAR(255) image_tag "nullable"
     INTEGER log_size "nullable"
     VARCHAR(255) log_uri "nullable"
     DATETIME started_at
@@ -180,7 +184,7 @@ Links users to organizations: one row per membership, holding the member's
 
 | Role | Can |
 | --- | --- |
-| `member` | View everything in the organization and start deployments |
+| `member` | View everything in the organization, and start and cancel deployments |
 | `admin` | Also create and edit projects and applications |
 | `owner` | Also delete projects, applications and deployments |
 
@@ -193,7 +197,9 @@ that organization, so different organizations can use the same project names.
 `suspended`.
 
 Deleting a project deletes its applications, and with them their deployments.
-Deleting an organization deletes its projects in the same way.
+Deleting an organization deletes its projects in the same way. A project with a
+deployment in progress is not deleted until that deployment finishes or is
+cancelled.
 
 ### `applications`
 
@@ -209,12 +215,13 @@ Its configuration says where the code lives and how to run it:
 | `branch` | Branch to deploy | `main` |
 | `dockerfile_path` | Dockerfile that builds the image, relative to the repository root | `./Dockerfile` |
 | `port` | Port the application listens on inside its container | `8000` |
-| `env_vars` | Environment variables passed to the container | none |
+| `env_vars` | Environment variables passed to the container, each value text | none |
 | `desired_replicas` | Number of containers to run | `1` |
 
 `status` is one of `created` (the default), `deploying`, `running`,
 `unhealthy` (running, but failing health checks), `stopped`, `failed` or
-`deleting`.
+`deleting`. The deployment pipeline writes `running` and `failed`; nothing
+writes the others yet.
 
 `memory_limit_mb` and `cpu_limit` bound the resources its container may use:
 memory in MB, and a number of the host's CPUs. An application records them from
@@ -222,29 +229,66 @@ the platform's settings, `DOCKER_MEMORY_LIMIT_MB` (512) and `DOCKER_CPU_LIMIT`
 (1), when it is created. The API returns them but does not accept them, so a
 tenant cannot raise its own.
 
-`container_id`, `image_tag` and `last_deployed_at` describe the running
-container. They stay empty until the deployment pipeline is implemented.
+`container_id` and `image_tag` name the container the application runs and the
+image it was started from, and `last_deployed_at` is when its last successful
+deployment ended. A successful deployment records them with `running`, in the
+transaction that records its success. One that fails or is cancelled once it
+has begun replacing the application's container records `failed` and empties
+`container_id` and `image_tag`; one that stops before leaves the application as
+it was.
 
-Deleting an application deletes its deployments.
+Deleting an application deletes its deployments. An application with a
+deployment in progress is not deleted until that deployment finishes or is
+cancelled.
 
 ### `deployments`
 
 One row per attempt to deploy an application.
 
 - `status` follows the steps of a deployment: `pending` → `cloning` →
-  `building` → `pushing` → `deploying` → `health_checking`, ending in
-  `success`, `failed` or `cancelled`. New deployments start as `pending`;
-  nothing moves them further until the deployment pipeline is implemented.
+  `building` → `deploying` → `health_checking`, ending in `success`, `failed`
+  or `cancelled`. New deployments start as `pending`, and the deployment
+  pipeline moves them through the steps, recording each as it starts. A state
+  machine decides which status may follow which:
+
+  | From | May move to |
+  | --- | --- |
+  | `pending` | `cloning`, `failed`, `cancelled` |
+  | `cloning` | `building`, `failed`, `cancelled` |
+  | `building` | `deploying`, `failed`, `cancelled` |
+  | `deploying` | `health_checking`, `failed`, `cancelled` |
+  | `health_checking` | `success`, `failed`, `cancelled` |
+  | `success`, `failed`, `cancelled` | nothing: these are final |
+
+  The model refuses any other change, comparing the new status with the one
+  loaded from the database. The status is also the row's version: an update
+  applies only if the row still holds the status the writer read, so no write
+  rests on a status another writer has since changed.
 - `started_at` and `completed_at` mark when the attempt began and ended.
+- `cancel_requested_at` is when someone asked to cancel the deployment. The
+  deployment stays in progress until the pipeline running it has stopped and
+  cleaned up after it, then records `cancelled`, so no other deployment of the
+  application starts while the cancelled one is still at work.
 - `commit_hash` is the Git commit being deployed, and `commit_subject` the
   subject line of its message, so a deployment can be told apart from the
   others without looking it up in the repository.
-- `log_uri` points to the deployment's log file, on local disk or in cloud
-  storage, and `log_size` is that file's size in bytes. The log itself is not
-  stored in the database.
+- `image_tag` is the image built from that commit, and `container_id` the
+  container started from that image. The pipeline records the commit and the
+  tag as the build starts, and the container once it starts. `error_message`
+  says why the deployment did not succeed: the error of the phase that failed,
+  that the deployment was interrupted or cancelled, or that it failed
+  unexpectedly.
+- `log_uri` is the path of the deployment's log file, which holds the build's
+  output, and `log_size` is that file's size in bytes. The pipeline records the
+  path as the build starts, and the size once the build ends or the deployment
+  fails after it started. The log itself is not stored in the database.
 
 An index on `application_id` and `started_at` keeps listing an application's
-most recent deployments fast.
+most recent deployments fast. A unique index on `application_id`, over the
+deployments that have not finished, gives an application one deployment in
+progress at a time: a request for another while one runs is refused, even when
+two arrive together. A deployment in progress is not deleted; it is cancelled
+first.
 
 ## Updating the diagram
 

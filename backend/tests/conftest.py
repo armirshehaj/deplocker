@@ -1,19 +1,15 @@
-import re
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.core import settings
-from app.core.database import (
-    DATABASE_URL,
-    Base,
-    get_db_session,
-)
+from app.core.conf import settings
+from app.core.database import Base, get_db_session
 from app.main import app
+from tests.database import TEST_DB_URL
 
-TEST_DB_URL = re.sub(r"\/(?!.*\/).*", f"/{settings.TEST_DB}", DATABASE_URL)
 test_engine = create_async_engine(TEST_DB_URL)
 # Bound to a connection already inside the per-test transaction, a session's
 # rollback would end that transaction by default; with savepoints, a route that
@@ -57,6 +53,36 @@ async def test_db_session() -> AsyncGenerator[AsyncSession, None]:
 
         await session.close()
         await transaction.rollback()
+
+
+@pytest.fixture
+async def committed_session_factory() -> AsyncGenerator[
+    async_sessionmaker[AsyncSession], None
+]:
+    """
+    Opens sessions on the test database whose commits persist, for a test whose
+    work spans several transactions. Bound to the engine rather than to the
+    per-test transaction, `test_session`'s sessions commit for real.
+
+    Every table's rows are deleted after the test, with DELETE rather than
+    TRUNCATE, which would wait on the locks of the per-test transaction. A test
+    using it writes nothing through `test_db_session`: a row lock that open
+    transaction holds would keep the deletion waiting for good.
+    """
+    yield test_session
+
+    async with test_engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
+
+
+@pytest.fixture(autouse=True)
+def deployment_logs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keeps each test's deployment logs in a directory of its own, removed with
+    the test's temporary files."""
+    path = tmp_path / "deployment-logs"
+    monkeypatch.setattr(settings, "DEPLOYMENT_LOGS_DIR", path)
+    return path
 
 
 @pytest.fixture

@@ -1,38 +1,25 @@
 import uuid
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.models.deployments import DeploymentModel
-from app.schemas.deployments import DeploymentCreate, DeploymentResponse
+from app.schemas.deployments import DeploymentLogResponse, DeploymentResponse
 from app.schemas.organizations import OrganizationRole
-from app.services.deployment import DeploymentService
+from app.services.deployment import (
+    DeploymentFinishedError,
+    DeploymentInProgressError,
+    DeploymentService,
+)
 from app.utils.auth.shared import get_current_session
+from app.utils.deployments.logs import InvalidLogOffsetError
+from app.utils.deployments.transitions import TERMINAL_STATUSES
 from app.utils.organizations.membership import get_member_deployment
 from app.utils.organizations.roles import require_role
 
 router = APIRouter()
-
-
-@router.post(
-    "",
-    status_code=201,
-    summary="Application creation endpoint",
-    response_model=DeploymentResponse,
-)
-async def create_deployment(
-    payload: DeploymentCreate,
-    auth_session: dict = Depends(get_current_session),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> DeploymentModel:
-    service = DeploymentService(db_session)
-
-    new_deployment = await service.create_deployment(
-        auth_session["user_id"], payload.application_id
-    )
-    return new_deployment
 
 
 @router.get(
@@ -49,6 +36,36 @@ async def get_deployment_id(
     return deployment
 
 
+@router.get(
+    "/{id}/logs",
+    summary="Read a deployment's log after an offset",
+    response_model=DeploymentLogResponse,
+)
+async def read_deployment_log(
+    id: uuid.UUID,
+    offset: int = Query(
+        0, ge=0, description="The `next_offset` of the previous read, 0 at first."
+    ),
+    auth_session: dict = Depends(get_current_session),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DeploymentLogResponse:
+    service = DeploymentService(db_session)
+    deployment = await service.get_deployment(auth_session["user_id"], id)
+    # Read before the log: a deployment that has finished has written all of it
+    complete = deployment.status in TERMINAL_STATUSES
+
+    try:
+        lines, next_offset = await service.read_log(deployment, offset)
+    except InvalidLogOffsetError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
+
+    return DeploymentLogResponse(
+        lines=lines, next_offset=next_offset, complete=complete
+    )
+
+
 @router.get("/", summary="List deployments", response_model=list[DeploymentResponse])
 async def list_deployments(
     auth_session: dict = Depends(get_current_session),
@@ -59,6 +76,29 @@ async def list_deployments(
     return all_deployments
 
 
+@router.post(
+    "/{id}/cancel",
+    summary="Cancel a deployment in progress",
+    status_code=202,
+    response_model=DeploymentResponse,
+)
+async def cancel_deployment(
+    deployment: DeploymentModel = Depends(
+        require_role(get_member_deployment, OrganizationRole.MEMBER)
+    ),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DeploymentModel:
+    try:
+        await DeploymentService(db_session).cancel_deployment(deployment)
+    except DeploymentFinishedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The deployment has already finished",
+        ) from error
+
+    return deployment
+
+
 @router.delete("/{id}", status_code=204, summary="Clear up a specific deployment")
 async def delete_deployment(
     deployment: DeploymentModel = Depends(
@@ -67,4 +107,10 @@ async def delete_deployment(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
     service = DeploymentService(db_session)
-    await service.delete_deployment(deployment)
+    try:
+        await service.delete_deployment(deployment)
+    except DeploymentInProgressError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The deployment is in progress; cancel it first",
+        ) from error

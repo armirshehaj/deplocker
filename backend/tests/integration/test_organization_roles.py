@@ -1,8 +1,8 @@
-"""Each organization role holds the powers of those below it: a MEMBER reads
-and deploys, an ADMIN also creates and changes projects and applications, and
-an OWNER also deletes them and their deployments. A member below the required
-role gets a 403 rather than a 404: they can already read the resource, so there
-is nothing to hide."""
+"""Each organization role holds the powers of those below it: a MEMBER reads,
+deploys and cancels deployments, an ADMIN also creates and changes projects and
+applications, and an OWNER also deletes them and their deployments. A member
+below the required role gets a 403 rather than a 404: they can already read the
+resource, so there is nothing to hide."""
 
 import uuid
 from collections.abc import Awaitable, Callable
@@ -33,16 +33,19 @@ async def resources(
     authenticated_client: AsyncClient,
     project_factory: Callable[..., Awaitable[Response]],
     application_create_test: Response,
+    finish_deployment: Callable[[str], Awaitable[None]],
 ) -> dict[str, uuid.UUID]:
     """One resource of each kind in the test user's default organization. The
-    project is not the application's, so deleting it cascades to nothing."""
+    project is not the application's, so deleting it cascades to nothing. The
+    deployment has finished, so the application can be deployed again."""
     project_response = await project_factory(
         name="Disposable", description="Has no applications."
     )
     deployment_response = await authenticated_client.post(
-        "/deployments", json={"application_id": application_create_test.json()["id"]}
+        f"/applications/{application_create_test.json()['id']}/deploy"
     )
-    assert deployment_response.status_code == 201
+    assert deployment_response.status_code == 202
+    await finish_deployment(deployment_response.json()["id"])
 
     return {
         "projects": uuid.UUID(project_response.json()["id"]),
@@ -69,7 +72,6 @@ async def new_resource_payloads(
             "env_vars": {},
             "domain": "new-application.deplocker.com",
         },
-        "deployments": {"application_id": str(resources["applications"])},
     }
 
 
@@ -110,16 +112,35 @@ async def test_any_member_can_read(
 @pytest.mark.parametrize("role", list(OrganizationRole))
 async def test_any_member_can_deploy(
     authenticated_client: AsyncClient,
-    new_resource_payloads: dict[str, dict[str, Any]],
+    resources: dict[str, uuid.UUID],
     assign_role: Callable[[OrganizationRole], Awaitable[None]],
     role: OrganizationRole,
 ) -> None:
     await assign_role(role)
 
     response = await authenticated_client.post(
-        "/deployments", json=new_resource_payloads["deployments"]
+        f"/applications/{resources['applications']}/deploy"
     )
-    assert response.status_code == 201
+    assert response.status_code == 202
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", list(OrganizationRole))
+async def test_any_member_can_cancel(
+    authenticated_client: AsyncClient,
+    resources: dict[str, uuid.UUID],
+    assign_role: Callable[[OrganizationRole], Awaitable[None]],
+    role: OrganizationRole,
+) -> None:
+    await assign_role(role)
+    deployment = await authenticated_client.post(
+        f"/applications/{resources['applications']}/deploy"
+    )
+
+    response = await authenticated_client.post(
+        f"/deployments/{deployment.json()['id']}/cancel"
+    )
+    assert response.status_code == 202
 
 
 @pytest.mark.anyio

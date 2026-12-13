@@ -66,8 +66,15 @@ async def test_get_application_by_id(
         assert schema_object.dockerfile_path == "./Dockerfile"
         assert schema_object.port == 8000
         assert schema_object.desired_replicas == 1
+
         assert schema_object.memory_limit_mb == settings.DOCKER_MEMORY_LIMIT_MB
         assert schema_object.cpu_limit == settings.DOCKER_CPU_LIMIT
+
+        # Nothing is deployed yet
+        assert response_data["status"] == "created"
+        assert response_data["container_id"] is None
+        assert response_data["image_tag"] is None
+        assert response_data["last_deployed_at"] is None
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
@@ -144,6 +151,24 @@ async def test_create_application_with_credentials_in_its_git_url(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("value", [False, 4, None, {"beta": True}])
+async def test_create_application_with_an_environment_variable_not_text(
+    authenticated_client: AsyncClient, project_create_test: Response, value: object
+) -> None:
+    payload = {
+        "project_id": project_create_test.json()["id"],
+        "name": "Deplocker API",
+        "description": fake.sentence(),
+        "git_url": fake.url(),
+        "env_vars": {"DEBUG": value},
+        "domain": fake.domain_name(),
+    }
+
+    response = await authenticated_client.post("/applications", json=payload)
+    assert response.status_code == 422
+
+
+@pytest.mark.anyio
 async def test_update_application_with_credentials_in_its_git_url(
     authenticated_client: AsyncClient, application_create_test: Response
 ) -> None:
@@ -157,6 +182,21 @@ async def test_update_application_with_credentials_in_its_git_url(
 
     stored = await authenticated_client.get(f"/applications/{application_id}")
     assert stored.json()["git_url"] == application_create_test.json()["git_url"]
+
+
+@pytest.mark.anyio
+async def test_update_application_with_null_environment_variables(
+    authenticated_client: AsyncClient, application_create_test: Response
+) -> None:
+    application_id = application_create_test.json()["id"]
+
+    response = await authenticated_client.patch(
+        f"/applications/{application_id}", json={"env_vars": None}
+    )
+    assert response.status_code == 422
+
+    stored = await authenticated_client.get(f"/applications/{application_id}")
+    assert stored.json()["env_vars"] == application_create_test.json()["env_vars"]
 
 
 @pytest.mark.anyio
