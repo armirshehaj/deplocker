@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+# Kept out of TYPE_CHECKING: FastAPI evaluates the routes' return annotations.
+from fastapi.responses import RedirectResponse  # noqa: TC002
 
 from app.core.conf import settings
 from app.core.database import get_db_session
@@ -16,8 +17,10 @@ from app.utils.auth.google_oauth import (
 )
 from app.utils.auth.shared import (
     get_or_create_oauth_user,
+    oauth_authorize_redirect,
     oauth_failure_redirect,
     oauth_login_redirect,
+    oauth_state_matches,
 )
 
 if TYPE_CHECKING:
@@ -31,23 +34,31 @@ google_oauth_router = APIRouter(prefix="/google", tags=["Google OAuth"])
 
 @google_oauth_router.get("/login")
 async def google_oauth2_login() -> RedirectResponse:
-    params = {
-        "client_id": settings.GOOGLE_CLIENT_ID,
-        "redirect_uri": settings.GOOGLE_REDIRECT_URI,
-        "response_type": "code",
-        "scope": "openid email profile",
-        "access_type": "offline",
-        "prompt": "consent",
-    }
-    return RedirectResponse(f"{settings.GOOGLE_AUTH_URL}?{urlencode(params)}")
+    return oauth_authorize_redirect(
+        settings.GOOGLE_AUTH_URL,
+        {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "access_type": "offline",
+            "prompt": "consent",
+        },
+    )
 
 
 @google_oauth_router.get("/callback")
 async def google_oauth2_callback(
+    request: Request,
     code: str | None = None,
+    state: str | None = None,
     error: str | None = None,
     db_session: AsyncSession = Depends(get_db_session),
 ) -> RedirectResponse:
+    if not oauth_state_matches(request, state):
+        logger.warning("Rejected a Google callback this browser did not start")
+        return oauth_failure_redirect("invalid_state")
+
     if error or not code:
         logger.info("Google callback without a usable code: %s", error or "no code")
         return oauth_failure_redirect(error or "missing_code")
