@@ -413,12 +413,54 @@ class DockerService:
             raise
         return stepped_aside
 
+    async def restore_containers(
+        self, application_id: uuid.UUID, recorded: str | None
+    ) -> str | None:
+        """Leaves an application one container at most, under its name: the
+        previous version takes the name back unless the `recorded` container holds
+        it, then the next and previous versions are removed. Returns the id of the
+        container that holds the name afterwards, or None when none does.
+
+        A container under the name that is not the recorded one makes way as the
+        next version, and so is removed, when a previous version takes the name
+        back; otherwise it keeps the name. The name is given back before anything
+        is removed. A restore cut short by an error leaves containers the next one
+        restores, and a restore of restored containers changes nothing.
+
+        Raises DaemonError with status 409, before changing anything, when a
+        container the record does not name holds the name while both a previous
+        and a next version are there."""
+        name = container_name(application_id)
+        next_version = container_name(application_id, ContainerRole.NEXT)
+        previous = container_name(application_id, ContainerRole.PREVIOUS)
+        holder = await self._container_id(name)
+        if holder is None or holder != recorded:
+            previous_id = await self._container_id(previous)
+            if previous_id is not None:
+                if holder is not None:
+                    await self._rename(name, next_version)
+                await self._rename(previous, name)
+                holder = previous_id
+        await self._remove(next_version)
+        await self._remove(previous)
+        return holder
+
     def _container(
         self, application_id: uuid.UUID, role: ContainerRole = ContainerRole.CURRENT
     ) -> DockerContainer:
         """An application's container in `role`, addressed by its name, which the
         daemon looks up on each call."""
         return self.client.containers.container(container_name(application_id, role))
+
+    async def _container_id(self, name: str) -> str | None:
+        """The id of the container named `name`, or None when there is none."""
+        try:
+            attributes = await self._call(self.client.containers.container(name).show())
+        except DaemonError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            return None
+        return str(attributes["Id"])
 
     async def _rename(self, name: str, new_name: str) -> None:
         """Renames the container named `name` to `new_name`. Raises DaemonError,

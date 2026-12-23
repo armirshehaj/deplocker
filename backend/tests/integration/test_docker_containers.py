@@ -134,6 +134,22 @@ async def inspect(
     return await docker.containers.container(name).show()
 
 
+async def containers_by_role(
+    docker: aiodocker.Docker, application_id: uuid.UUID
+) -> dict[ContainerRole, tuple[str, str]]:
+    """The id and start time of each container the application has, by role."""
+    found = {}
+    for role in ContainerRole:
+        try:
+            attributes = await inspect(docker, application_id, role)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            continue
+        found[role] = (attributes["Id"], attributes["State"]["StartedAt"])
+    return found
+
+
 async def fetch(url: str) -> str:
     """The page at `url`, asked for again while the server starts up."""
     async with httpx.AsyncClient() as client:
@@ -555,6 +571,114 @@ async def test_switch_leaves_a_previous_version_where_it_is(
     assert (
         await service.container_status(application_id)
     ).state is ContainerState.MISSING
+
+
+# The roles, as the restore cases below name them
+CURRENT = ContainerRole.CURRENT
+NEXT = ContainerRole.NEXT
+PREVIOUS = ContainerRole.PREVIOUS
+
+
+@pytest.mark.parametrize(
+    ("staged", "recorded", "serving"),
+    [
+        pytest.param(
+            [CURRENT, NEXT], CURRENT, CURRENT, id="recorded under the name, and next"
+        ),
+        pytest.param(
+            [PREVIOUS, NEXT], PREVIOUS, PREVIOUS, id="previous and next, none named"
+        ),
+        pytest.param(
+            [PREVIOUS, NEXT],
+            None,
+            PREVIOUS,
+            id="previous and next, none named, none recorded",
+        ),
+        pytest.param(
+            [CURRENT, PREVIOUS],
+            PREVIOUS,
+            PREVIOUS,
+            id="unrecorded under the name, and previous",
+        ),
+        pytest.param(
+            [CURRENT, PREVIOUS],
+            CURRENT,
+            CURRENT,
+            id="recorded under the name, and previous",
+        ),
+        pytest.param([NEXT], None, None, id="next alone"),
+        pytest.param([CURRENT], None, CURRENT, id="unrecorded under the name alone"),
+        pytest.param([PREVIOUS], PREVIOUS, PREVIOUS, id="previous alone, none named"),
+    ],
+)
+async def test_restore(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+    staged: list[ContainerRole],
+    recorded: ContainerRole | None,
+    serving: ContainerRole | None,
+) -> None:
+    service = DockerService(docker, stop_timeout=1)
+    image = await build(SERVES_ITS_PAGE)
+    # Each container serves a page named after the role it is started in
+    started = {
+        role: await service.run_container(
+            application_id, image, {"PAGE": role.name}, LIMITS, role=role
+        )
+        for role in staged
+    }
+    recorded_id = None if recorded is None else started[recorded].id
+
+    holder = await service.restore_containers(application_id, recorded_id)
+
+    restored = await containers_by_role(docker, application_id)
+    if serving is None:
+        assert holder is None
+        assert restored == {}
+    else:
+        assert holder == started[serving].id
+        assert list(restored) == [CURRENT]
+        assert restored[CURRENT][0] == holder
+        page = await fetch(f"http://{container_name(application_id)}:8000/")
+        assert page == f"{serving.name}\n"
+
+    # A second restore changes nothing
+    assert await service.restore_containers(application_id, recorded_id) == holder
+    assert await containers_by_role(docker, application_id) == restored
+
+
+async def test_restore_of_a_clean_application(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    service = DockerService(docker)
+    container = await service.run_container(application_id, web_server, {}, LIMITS)
+    before = await containers_by_role(docker, application_id)
+
+    assert await service.restore_containers(application_id, container.id) == (
+        container.id
+    )
+
+    assert await containers_by_role(docker, application_id) == before
+
+
+async def test_restore_beside_both_a_next_and_a_previous_version(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    service = DockerService(docker)
+    started = {
+        role: await service.run_container(
+            application_id, web_server, {}, LIMITS, role=role
+        )
+        for role in ContainerRole
+    }
+    before = await containers_by_role(docker, application_id)
+
+    with pytest.raises(DaemonError) as raised:
+        await service.restore_containers(application_id, started[PREVIOUS].id)
+
+    assert raised.value.status == HTTPStatus.CONFLICT
+    assert await containers_by_role(docker, application_id) == before
 
 
 async def test_wait_for_a_container_that_restarts_before_serving(

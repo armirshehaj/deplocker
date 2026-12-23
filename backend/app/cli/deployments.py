@@ -15,12 +15,14 @@ from app.services.deployment import (
     DeploymentService,
 )
 from app.services.deployment_pipeline import DeploymentPipeline
-from app.services.docker import DockerService
+from app.services.docker import DockerError, DockerService
 from app.services.git import GitService
 from app.utils.cli.commands import async_command
 from app.utils.cli.database import database_session_factory
+from app.utils.deployments.in_progress import deployment_in_progress
 from app.utils.deployments.logs import InvalidLogOffsetError
 from app.utils.deployments.progress import follow_deployment
+from app.utils.docker.names import container_name
 
 app = typer.Typer(
     help="Run the deployment pipeline and read deployments' records.",
@@ -164,6 +166,53 @@ async def cancel(
     typer.echo(
         f"Cancel      requested {deployment.cancel_requested_at:%Y-%m-%d %H:%M:%S}"
     )
+
+
+@app.command()
+@async_command
+async def restore(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+) -> None:
+    """Restore an application's containers to the one its record names: the
+    previous version takes the application's name back unless that container
+    holds it, then the next and previous versions are removed. Refuses while a
+    deployment of the application is in progress."""
+    # The application's row stays locked until the session closes, after the
+    # restore, so a deployment requested meanwhile waits for it
+    async with (
+        database_session_factory() as session_factory,
+        session_factory() as session,
+    ):
+        application = await session.get(
+            ApplicationModel, application_id, with_for_update=True
+        )
+        if application is None:
+            typer.secho(
+                f"No application {application_id}", fg=typer.colors.RED, err=True
+            )
+            raise typer.Exit(1)
+        if await deployment_in_progress(session, ApplicationModel.id == application.id):
+            typer.secho(
+                f"Application {application.id} has a deployment in progress",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(1)
+        try:
+            async with docker_client() as client:
+                holder = await DockerService(client).restore_containers(
+                    application.id, application.container_id
+                )
+        except DockerError as error:
+            typer.secho(str(error), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from error
+
+    name = container_name(application.id)
+    if holder is None:
+        typer.echo(f"No container {name}")
+    else:
+        typer.echo(f"Container   {name}")
+        typer.echo(f"ID          {holder}")
 
 
 @app.command()

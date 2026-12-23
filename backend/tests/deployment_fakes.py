@@ -9,6 +9,7 @@ import secrets
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 
 from app.schemas.deployments import DeploymentStatus
@@ -17,6 +18,7 @@ from app.services.docker import (
     Container,
     ContainerNameTakenError,
     ContainerNotServingError,
+    DaemonError,
     DockerService,
     Image,
     ImageNotFoundError,
@@ -90,7 +92,9 @@ class FakeContainer:
 class FakeDockerService(DockerService):
     """Builds and runs nothing: records the images it builds, each build writing
     `BUILD_OUTPUT`, the containers it runs by name, each of which serves at once,
-    and the ports it probes them on. It reaches no daemon."""
+    and the ports it probes them on. It reaches no daemon: it finds, renames and
+    removes containers in its records, so the real switch and restore run on
+    them."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -119,7 +123,7 @@ class FakeDockerService(DockerService):
 
     async def remove_container(self, application_id: uuid.UUID) -> bool:
         await self.gate.enter(DeploymentStatus.DEPLOYING)
-        return self.containers.pop(container_name(application_id), None) is not None
+        return await super().remove_container(application_id)
 
     async def run_container(
         self,
@@ -159,3 +163,20 @@ class FakeDockerService(DockerService):
             )
         if name not in self.containers:
             raise ContainerNotServingError(f"Container {name} does not exist")
+
+    async def _container_id(self, name: str) -> str | None:
+        container = self.containers.get(name)
+        return None if container is None else container.id
+
+    async def _rename(self, name: str, new_name: str) -> None:
+        if name not in self.containers:
+            raise DaemonError(HTTPStatus.NOT_FOUND, f"No such container: {name}")
+        if new_name in self.containers:
+            raise DaemonError(
+                HTTPStatus.CONFLICT,
+                f'Conflict. The container name "/{new_name}" is already in use',
+            )
+        self.containers[new_name] = self.containers.pop(name)
+
+    async def _remove(self, name: str) -> bool:
+        return self.containers.pop(name, None) is not None

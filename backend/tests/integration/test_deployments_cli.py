@@ -8,7 +8,8 @@ from typer.testing import CliRunner, Result
 from app.cli import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
-from app.utils.docker.names import container_name, image_tag
+from app.services.docker import ResourceLimits
+from app.utils.docker.names import ContainerRole, container_name, image_tag
 from tests.database import TEST_DB_URL
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
@@ -233,3 +234,60 @@ async def test_cancel_of_a_deployment_that_does_not_exist() -> None:
 
     assert result.exit_code == 1
     assert f"No deployment {deployment_id}" in result.stderr
+
+
+async def test_restore(
+    monkeypatch: pytest.MonkeyPatch, committed_application: ApplicationModel
+) -> None:
+    docker = FakeDockerService()
+    use_fakes(monkeypatch, FakeGitService(), docker)
+    limits = ResourceLimits(memory_mb=64, cpus=0.5)
+    # Left between the two renames of a switch
+    previous = await docker.run_container(
+        committed_application.id, "busybox:1.36", {}, limits, ContainerRole.PREVIOUS
+    )
+    await docker.run_container(
+        committed_application.id, "busybox:1.36", {}, limits, ContainerRole.NEXT
+    )
+
+    result = await invoke("deployments", "restore", str(committed_application.id))
+
+    assert result.exit_code == 0
+    name = container_name(committed_application.id)
+    assert result.stdout == f"Container   {name}\nID          {previous.id}\n"
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == previous.id
+
+
+async def test_restore_during_a_deployment_of_the_application(
+    monkeypatch: pytest.MonkeyPatch,
+    committed_application: ApplicationModel,
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    docker = FakeDockerService()
+    use_fakes(monkeypatch, FakeGitService(), docker)
+    limits = ResourceLimits(memory_mb=64, cpus=0.5)
+    for role in (ContainerRole.PREVIOUS, ContainerRole.NEXT):
+        await docker.run_container(
+            committed_application.id, "busybox:1.36", {}, limits, role
+        )
+    staged = dict(docker.containers)
+    await committed_deployment(committed_session_factory, committed_application.id)
+
+    result = await invoke("deployments", "restore", str(committed_application.id))
+
+    assert result.exit_code == 1
+    assert (
+        f"Application {committed_application.id} has a deployment in progress"
+        in result.stderr
+    )
+    assert docker.containers == staged
+
+
+async def test_restore_of_an_application_that_does_not_exist() -> None:
+    application_id = uuid.uuid4()
+
+    result = await invoke("deployments", "restore", str(application_id))
+
+    assert result.exit_code == 1
+    assert f"No application {application_id}" in result.stderr
