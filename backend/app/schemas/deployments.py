@@ -11,7 +11,7 @@ class DeploymentStatus(StrEnum):
     # Pipeline steps, in order
     CLONING = "cloning"
     BUILDING = "building"
-    DEPLOYING = "deploying"  # Starting the container
+    DEPLOYING = "deploying"  # Starting the new version beside the running one
     HEALTH_CHECKING = "health_checking"
 
     # Terminal states

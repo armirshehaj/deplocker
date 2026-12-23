@@ -28,7 +28,7 @@ from app.services.git import GitService
 from app.utils.auth.shared import get_current_session
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.deployments.transitions import TERMINAL_STATUSES
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 from tests.docker_builds import docker_processes, is_step_output
 
 pytestmark = [pytest.mark.docker, pytest.mark.anyio]
@@ -163,15 +163,16 @@ async def application_id(
 async def remove_deployed(
     session_factory: async_sessionmaker[AsyncSession], docker: aiodocker.Docker
 ) -> None:
-    """Removes the container and images of every application the database holds,
-    which are the test's alone: `committed_session_factory` deletes every row
-    after each test."""
+    """Removes the containers, under each role's name, and the images of every
+    application the database holds, which are the test's alone:
+    `committed_session_factory` deletes every row after each test."""
     async with session_factory() as session:
         application_ids = (await session.scalars(select(ApplicationModel.id))).all()
         tags = (await session.scalars(select(DeploymentModel.image_tag))).all()
     for identifier in application_ids:
-        container = docker.containers.container(container_name(identifier))
-        await unless_missing(container.delete(force=True))
+        for role in ContainerRole:
+            container = docker.containers.container(container_name(identifier, role))
+            await unless_missing(container.delete(force=True))
     for tag in tags:
         if tag is not None:
             await unless_missing(docker.images.delete(tag, force=True))
@@ -256,6 +257,13 @@ async def exists(docker: aiodocker.Docker, container: str) -> bool:
     return True
 
 
+async def until_removed(docker: aiodocker.Docker, container: str) -> None:
+    """Waits until the daemon has no container of that id or name."""
+    async with asyncio.timeout(DEPLOYMENT_TIMEOUT_SECONDS):
+        while await exists(docker, container):
+            await asyncio.sleep(0.2)
+
+
 async def test_a_deployment_serves_the_commit_of_its_repository(
     api: AsyncClient,
     application_id: uuid.UUID,
@@ -281,7 +289,7 @@ async def test_a_deployment_serves_the_commit_of_its_repository(
     assert await page(application_id) == "first version\n"
 
 
-async def test_a_redeploy_replaces_the_container_with_one_of_the_new_commit(
+async def test_a_redeploy_serves_the_new_commit_and_removes_the_previous_version(
     api: AsyncClient,
     application_id: uuid.UUID,
     repository: Repository,
@@ -298,11 +306,12 @@ async def test_a_redeploy_replaces_the_container_with_one_of_the_new_commit(
     assert (await application(api, application_id))["container_id"] == second[
         "container_id"
     ]
-    assert not await exists(docker, first["container_id"])
     assert await page(application_id) == "second version\n"
+    # The previous version is removed after the success is recorded
+    await until_removed(docker, first["container_id"])
 
 
-async def test_a_commit_that_fails_to_build_leaves_the_previous_container_serving(
+async def test_a_commit_that_fails_to_build_leaves_the_running_version_serving(
     api: AsyncClient, application_id: uuid.UUID, repository: Repository
 ) -> None:
     repository.commit(web_server("first version"))
@@ -319,24 +328,26 @@ async def test_a_commit_that_fails_to_build_leaves_the_previous_container_servin
     assert await page(application_id) == "first version\n"
 
 
-async def test_a_container_that_exits_fails_its_deployment_and_is_removed(
+async def test_a_new_version_that_exits_is_removed_and_the_running_one_serves_on(
     api: AsyncClient,
     application_id: uuid.UUID,
     repository: Repository,
     docker: aiodocker.Docker,
 ) -> None:
     repository.commit(web_server("first version"))
-    await deploy(api, application_id)
+    first = await deploy(api, application_id)
     repository.commit(EXITS)
 
     failed = await deploy(api, application_id)
 
+    next_version = container_name(application_id, ContainerRole.NEXT)
     assert failed["status"] == "failed"
-    assert "exited" in failed["error_message"]
-    assert not await exists(docker, container_name(application_id))
-    stopped = await application(api, application_id)
-    assert stopped["status"] == "failed"
-    assert stopped["container_id"] is None
+    assert failed["error_message"].startswith(f"Container {next_version} exited")
+    assert not await exists(docker, next_version)
+    assert await page(application_id) == "first version\n"
+    running = await application(api, application_id)
+    assert running["status"] == "running"
+    assert running["container_id"] == first["container_id"]
 
 
 async def test_a_cancel_during_the_build_stops_it(

@@ -23,7 +23,7 @@ from app.utils.deployments.cancellation import (
 from app.utils.deployments.logs import DeploymentLogWriter, log_path, log_size
 from app.utils.deployments.transitions import TERMINAL_STATUSES
 from app.utils.deployments.workspace import deployment_workspace
-from app.utils.docker.names import image_tag
+from app.utils.docker.names import ContainerRole, image_tag
 
 logger = logging.getLogger(__name__)
 
@@ -66,29 +66,29 @@ class DeploymentPipeline:
     async def execute(self, deployment_id: uuid.UUID) -> None:
         """Runs a pending deployment to success. Each phase's status is committed
         as the phase starts, so a reader of the record sees the deployment's
-        progress. The success also records the application `running`, with its
-        new container and image.
+        progress. The new version starts beside the one that serves, and takes
+        the application's name once it accepts connections, in the transaction
+        that records the success; the success also records the application
+        `running`, with its new container and image, and the previous version is
+        removed after it.
 
         A deployment that fails records `failed`, with the reason as its
         `error_message`: the Git or Docker service's own message, or
         UNEXPECTED_FAILURE for any other error, which is logged. One whose task
-        is cancelled records INTERRUPTED, and the cancellation goes on to the
-        caller. One whose cancel is requested notices at its next status, or
-        within `watch_interval` seconds while it works, and records
-        `cancelled`. In every case the workspace is removed,
-        and so is the container the deployment started, if any, before the record
-        is finished. A deployment stopped before the deploying phase leaves the
-        application and its running container as they were; a later one, once
-        the deployment has begun replacing the container, records the
-        application `failed` without one. A record another writer finished or
+        is cancelled records INTERRUPTED, unless its switch has begun: the switch
+        and the commit of the success then run to their end, and a success they
+        record stands. Either way the cancellation goes on to the caller. One
+        whose cancel is requested notices at its next status, or within
+        `watch_interval` seconds while it works, and records `cancelled`. In
+        every case the workspace is removed, and once the deploying phase has
+        begun, the application's containers are restored to the one its record
+        names before the deployment's record is finished. The application's
+        record changes only with a success. A record another writer finished or
         deleted meanwhile is left as it is."""
         async with self.session_factory() as session:
-            # The application whose container the deployment has begun
-            # replacing: from then on, the container is this deployment's own
+            # The application whose containers the deployment has begun changing:
+            # from then on, its cleanup restores them
             replacing: uuid.UUID | None = None
-            # The container the deployment started, which its record may not hold
-            # yet
-            started: str | None = None
             # The reason recorded if the deployment fails
             failure = UNEXPECTED_FAILURE
             succeeded = False
@@ -127,10 +127,11 @@ class DeploymentPipeline:
 
                     deployment.log_size = log.size
                     await self._advance(session, deployment, DeploymentStatus.DEPLOYING)
-                    # The new container takes the name of the one it replaces, so
-                    # the application is down from here until the new one serves
                     replacing = application.id
-                    await self.docker.remove_container(application.id)
+                    # Clears what an earlier deployment cut short left behind
+                    await self.docker.restore_containers(
+                        application.id, application.container_id
+                    )
                     container = await self.docker.run_container(
                         application.id,
                         tag,
@@ -139,13 +140,14 @@ class DeploymentPipeline:
                             memory_mb=application.memory_limit_mb,
                             cpus=application.cpu_limit,
                         ),
+                        ContainerRole.NEXT,
                     )
-                    started = deployment.container_id = container.id
+                    deployment.container_id = container.id
                     await self._advance(
                         session, deployment, DeploymentStatus.HEALTH_CHECKING
                     )
                     await self.docker.wait_until_serving(
-                        application.id, application.port
+                        application.id, application.port, ContainerRole.NEXT
                     )
 
                 deployment.completed_at = func.now()
@@ -155,8 +157,11 @@ class DeploymentPipeline:
                 application.container_id = container.id
                 application.image_tag = tag
                 application.last_deployed_at = func.now()
-                await self._advance(session, deployment, DeploymentStatus.SUCCESS)
+                await run_to_completion(
+                    self._go_live(session, deployment, application.id)
+                )
                 succeeded = True
+                await run_to_completion(self._restore(application.id, container.id))
             except asyncio.CancelledError:
                 failure = INTERRUPTED
                 raise
@@ -170,19 +175,17 @@ class DeploymentPipeline:
                 logger.exception("Deployment %s failed", deployment_id)
             finally:
                 if not succeeded:
-                    await self._finish(
-                        session, deployment_id, failure, replacing, started
-                    )
+                    await self._finish(session, deployment_id, failure, replacing)
 
     async def finish_interrupted_deployments(self) -> int:
         """Finishes every deployment that has not finished, as a failure does:
         `cancelled` if a cancel was requested, otherwise `failed` with
-        INTERRUPTED, removing the container of each that reached the deploying
-        phase. Run as the API starts, before any deployment: a deployment
-        unfinished then was cut short by an API that stopped without finishing
-        it, or is being run by `deplocker deployments run`. Each record is
-        handled on its own, and an error with one is logged. Returns how many it
-        finished."""
+        INTERRUPTED, restoring the containers of the application of each that
+        reached the deploying phase. Run as the API starts, before any
+        deployment: a deployment unfinished then was cut short by an API that
+        stopped without finishing it, or is being run by `deplocker deployments
+        run`. Each record is handled on its own, and an error with one is logged.
+        Returns how many it finished."""
         async with self.session_factory() as session:
             unfinished = (
                 await session.execute(
@@ -226,31 +229,45 @@ class DeploymentPipeline:
         deployment.status = status
         await run_to_completion(session.commit())
 
+    async def _go_live(
+        self,
+        session: AsyncSession,
+        deployment: DeploymentModel,
+        application_id: uuid.UUID,
+    ) -> None:
+        """Hands the application's name to the new version and commits the
+        deployment's success, with every change pending in the session, unless
+        its record asks it to stop, which raises StopRequestedError. The row stays
+        locked from that check to the commit, so a cancel requested during the
+        switch waits, then finds the deployment finished."""
+        if await stop_requested(session, deployment.id, lock=True):
+            raise StopRequestedError(f"Deployment {deployment.id} was asked to stop")
+        await self.docker.switch_to_next(application_id)
+        deployment.status = DeploymentStatus.SUCCESS
+        await session.commit()
+
     async def _finish(
         self,
         session: AsyncSession,
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
-        started: str | None = None,
     ) -> bool:
         """Finishes a deployment that did not succeed, and returns whether it did:
         `cancelled` with CANCELLED if a cancel was requested by then, otherwise
         `failed` for `reason`. One that was `replacing` an application's
-        container first removes it, then records the application `failed`, in the
-        transaction that finishes the deployment: without a container, or with
-        the one that remains when the removal fails, the one it `started` if
-        any.
+        containers first restores them to the one the application's record names,
+        which is the deployment's own only when its success reached the database.
 
         A record another writer finished or deleted meanwhile is left as it is,
-        but the container still goes and the application still records the
-        failure; only a deployment whose success reached the database keeps
-        them. The record is finished last, so a process stopped in between leaves
-        it unfinished, for finish_interrupted_deployments. The work runs to its
-        end through a cancellation. An error is logged rather than raised, since
-        the deployment's own error is the one to report."""
+        but the containers are still restored, so only a deployment whose success
+        reached the database keeps its container. The record is finished last,
+        so a process stopped in between leaves it unfinished, for
+        finish_interrupted_deployments. The work runs to its end through a
+        cancellation. An error is logged rather than raised, since the
+        deployment's own error is the one to report."""
         return await run_to_completion(
-            self._finish_now(session, deployment_id, reason, replacing, started)
+            self._finish_now(session, deployment_id, reason, replacing)
         )
 
     async def _finish_now(
@@ -259,13 +276,12 @@ class DeploymentPipeline:
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
-        started: str | None,
     ) -> bool:
         try:
             while True:
                 try:
                     return await self._try_finish(
-                        session, deployment_id, reason, replacing, started
+                        session, deployment_id, reason, replacing
                     )
                 except StaleDataError:
                     # Another writer changed the record meanwhile: read it again
@@ -280,7 +296,6 @@ class DeploymentPipeline:
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
-        started: str | None,
     ) -> bool:
         # The error may have left the session's transaction unusable, and the
         # record may have changed: start again from the database
@@ -288,31 +303,19 @@ class DeploymentPipeline:
         deployment = await session.get(
             DeploymentModel, deployment_id, populate_existing=True
         )
-        if deployment is not None and deployment.status == DeploymentStatus.SUCCESS:
-            return False
-        if deployment is not None and started is None:
-            started = deployment.container_id
         if replacing is not None:
+            # Whatever the deployment's status: after a success that reached the
+            # database, the record names the new version, and the restore removes
+            # only the previous one
             application = await session.get(
                 ApplicationModel, replacing, populate_existing=True
             )
-            removed = await self._remove_container(replacing)
-            if application is not None:
-                application.status = AppStatus.FAILED
-                if removed:
-                    application.container_id = None
-                    application.image_tag = None
-                elif started is not None:
-                    # The container the deployment started remains; otherwise
-                    # the previous one does, as the application records
-                    application.container_id = started
-                    application.image_tag = (
-                        deployment.image_tag if deployment is not None else None
-                    )
+            await self._restore(
+                replacing, application.container_id if application else None
+            )
         if deployment is None or deployment.status in TERMINAL_STATUSES:
-            await session.commit()
             return False
-        # Read after the removal, which may take a while, so that a cancel
+        # Read after the restore, which may take a while, so that a cancel
         # requested meanwhile counts; the row stays locked until the commit, so
         # one requested later finds the deployment finished
         cancel_requested_at = await session.scalar(
@@ -336,15 +339,13 @@ class DeploymentPipeline:
         deployment.completed_at = func.now()
         deployment.log_size = log_size(deployment.log_uri)
 
-    async def _remove_container(self, application_id: uuid.UUID) -> bool:
-        """Removes the container a deployment that did not succeed started, and
-        returns whether it is gone. A Docker error is logged, so that the
-        deployment is still finished."""
+    async def _restore(self, application_id: uuid.UUID, recorded: str | None) -> None:
+        """Restores an application's containers to the `recorded` one. A Docker
+        error is logged, so that the deployment still finishes; the next
+        deployment's restore tries again."""
         try:
-            await self.docker.remove_container(application_id)
+            await self.docker.restore_containers(application_id, recorded)
         except DockerError:
             logger.exception(
-                "The container of application %s was not removed", application_id
+                "The containers of application %s were not restored", application_id
             )
-            return False
-        return True

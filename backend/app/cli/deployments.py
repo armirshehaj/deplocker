@@ -70,8 +70,9 @@ async def run(
                         typer.echo(event)
             finally:
                 if not execution.done():
-                    # The command was interrupted: the deployment records why it
-                    # stopped, and removes the container it started
+                    # The command was interrupted: the deployment stops and
+                    # records why, unless its switch has begun, which then runs
+                    # to its end with the commit of the success
                     execution.cancel()
                     await asyncio.gather(execution, return_exceptions=True)
             await execution

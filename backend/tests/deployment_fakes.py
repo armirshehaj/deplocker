@@ -41,8 +41,8 @@ COMMIT = Commit(
 class Gate:
     """Holds the fake services the first time they reach the start of `phase`,
     if any, until the test opens it: `reached` is set once a service gets there,
-    which then waits for `opened`. A cleanup that enters the phase again, by
-    removing the container, passes."""
+    which then waits for `opened`. The fakes reach the deploying phase as they
+    start the new version, after the phase's restore."""
 
     phase: DeploymentStatus | None = None
     reached: asyncio.Event = field(default_factory=asyncio.Event)
@@ -94,7 +94,8 @@ class FakeDockerService(DockerService):
     `BUILD_OUTPUT`, the containers it runs by name, each of which serves at once,
     and the ports it probes them on. It reaches no daemon: it finds, renames and
     removes containers in its records, so the real switch and restore run on
-    them."""
+    them. `history` lists what it does to them, in order: each run, probe,
+    rename and removal, with the containers' names."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -104,6 +105,7 @@ class FakeDockerService(DockerService):
         self.images: list[str] = []
         self.containers: dict[str, FakeContainer] = {}
         self.probed_ports: list[int] = []
+        self.history: list[tuple[str, ...]] = []
 
     async def build_image(
         self,
@@ -121,10 +123,6 @@ class FakeDockerService(DockerService):
         self.images.append(tag)
         return Image(tag=tag, id=f"sha256:{secrets.token_hex(32)}")
 
-    async def remove_container(self, application_id: uuid.UUID) -> bool:
-        await self.gate.enter(DeploymentStatus.DEPLOYING)
-        return await super().remove_container(application_id)
-
     async def run_container(
         self,
         application_id: uuid.UUID,
@@ -133,6 +131,7 @@ class FakeDockerService(DockerService):
         limits: ResourceLimits,
         role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
+        await self.gate.enter(DeploymentStatus.DEPLOYING)
         if self.fail_at is DeploymentStatus.DEPLOYING:
             raise ImageNotFoundError(f"Image {image} does not exist")
         name = container_name(application_id, role)
@@ -145,6 +144,7 @@ class FakeDockerService(DockerService):
             limits=limits,
         )
         self.containers[name] = container
+        self.history.append(("run", name))
         return Container(id=container.id, name=name)
 
     async def wait_until_serving(
@@ -156,6 +156,7 @@ class FakeDockerService(DockerService):
         await self.gate.enter(DeploymentStatus.HEALTH_CHECKING)
         self.probed_ports.append(port)
         name = container_name(application_id, role)
+        self.history.append(("probe", name))
         if self.fail_at is DeploymentStatus.HEALTH_CHECKING:
             raise ContainerNotServingError(
                 f"Container {name} exited with code 1 before accepting connections "
@@ -177,6 +178,10 @@ class FakeDockerService(DockerService):
                 f'Conflict. The container name "/{new_name}" is already in use',
             )
         self.containers[new_name] = self.containers.pop(name)
+        self.history.append(("rename", name, new_name))
 
     async def _remove(self, name: str) -> bool:
-        return self.containers.pop(name, None) is not None
+        if self.containers.pop(name, None) is None:
+            return False
+        self.history.append(("remove", name))
+        return True
