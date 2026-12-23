@@ -22,7 +22,7 @@ from app.services.docker import (
     ImageNotFoundError,
     ResourceLimits,
 )
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 
 pytestmark = [pytest.mark.docker, pytest.mark.anyio]
 
@@ -32,6 +32,12 @@ WEB_SERVER = """\
 FROM busybox:1.36
 RUN mkdir /www && echo hello from deplocker > /www/index.html
 CMD ["sh", "-c", "echo serving on port 8000; exec httpd -f -p 8000 -h /www"]
+"""
+
+# A web server answering on port 8000 with the page its PAGE variable holds
+SERVES_ITS_PAGE = """\
+FROM busybox:1.36
+CMD ["sh", "-c", "mkdir /www && echo $PAGE > /www/index.html && exec httpd -f -p 8000 -h /www"]
 """
 
 # A process that exits on SIGTERM, and says when it listens for it
@@ -72,14 +78,17 @@ LIMITS = ResourceLimits(memory_mb=64, cpus=0.5)
 
 @pytest.fixture
 async def application_id(docker: aiodocker.Docker) -> AsyncIterator[uuid.UUID]:
-    """An application's id, whose container is removed after the test."""
+    """An application's id, whose containers in every role are removed after the
+    test."""
     identifier = uuid.uuid4()
     yield identifier
-    try:
-        await docker.containers.container(container_name(identifier)).delete(force=True)
-    except aiodocker.DockerError as error:
-        if error.status != HTTPStatus.NOT_FOUND:
-            raise
+    for role in ContainerRole:
+        container = docker.containers.container(container_name(identifier, role))
+        try:
+            await container.delete(force=True)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
 
 
 @pytest.fixture
@@ -381,6 +390,54 @@ async def test_wait_for_a_container_that_exits(
         await service.wait_until_serving(application_id, 8000)
 
     # At once, not after the timeout
+    assert time.monotonic() - started < 5
+
+
+async def test_next_version_beside_the_one_that_serves(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker)
+    image = await build(SERVES_ITS_PAGE)
+    serving = await service.run_container(
+        application_id, image, {"PAGE": "serving version"}, LIMITS
+    )
+
+    next_version = await service.run_container(
+        application_id,
+        image,
+        {"PAGE": "next version"},
+        LIMITS,
+        role=ContainerRole.NEXT,
+    )
+    await service.wait_until_serving(application_id, 8000, role=ContainerRole.NEXT)
+
+    assert next_version.name == f"{serving.name}-next"
+    assert await fetch(f"http://{serving.name}:8000/") == "serving version\n"
+    assert await fetch(f"http://{next_version.name}:8000/") == "next version\n"
+
+
+async def test_wait_for_a_next_version_that_exits(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    web_server: str,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker, health_check_timeout=30)
+    await service.run_container(application_id, web_server, {}, LIMITS)
+    await service.run_container(
+        application_id, await build(FAILS), {}, LIMITS, role=ContainerRole.NEXT
+    )
+
+    started = time.monotonic()
+    with pytest.raises(
+        ContainerNotServingError,
+        match=f"Container {container_name(application_id)}-next exited",
+    ):
+        await service.wait_until_serving(application_id, 8000, role=ContainerRole.NEXT)
+
+    # At once, though the container that serves accepts connections
     assert time.monotonic() - started < 5
 
 

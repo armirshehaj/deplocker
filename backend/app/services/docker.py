@@ -19,7 +19,7 @@ import aiohttp
 from aiodocker.containers import DockerContainer
 
 from app.core.conf import settings
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 
 if TYPE_CHECKING:
     from aiodocker.types import JSONObject
@@ -86,7 +86,7 @@ class ImageNotFoundError(DockerError):
 
 
 class ContainerNameTakenError(DockerError):
-    """The application already has a container."""
+    """The application already has a container in that role."""
 
 
 class ContainerNotServingError(DockerError):
@@ -234,15 +234,18 @@ class DockerService:
         image: str,
         environment: Mapping[str, str],
         limits: ResourceLimits,
+        role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
-        """Starts an application's container from `image`, with `environment` as its
-        environment variables, using no more than `limits`. It joins the deployed
-        applications' network under the application's container name and
-        publishes no port on the host, so it is reachable on that network alone.
+        """Starts an application's container in `role` from `image`, with
+        `environment` as its environment variables, using no more than `limits`.
+        It joins the deployed applications' network under the container name of
+        `role` and publishes no port on the host, so it is reachable on that
+        network alone.
 
         Raises ImageNotFoundError when the daemon holds no `image`, and
-        ContainerNameTakenError when the application already has a container."""
-        name = container_name(application_id)
+        ContainerNameTakenError when the application already has a container in
+        `role`."""
+        name = container_name(application_id, role)
         memory = limits.memory_mb * 1024 * 1024
         config: JSONObject = {
             "Image": image,
@@ -304,11 +307,13 @@ class DockerService:
 
         return await self._on_container(remove(), grace=self.stop_timeout)
 
-    async def container_status(self, application_id: uuid.UUID) -> ContainerStatus:
-        """The status of an application's container, whose state is MISSING when
-        the application has none."""
+    async def container_status(
+        self, application_id: uuid.UUID, role: ContainerRole = ContainerRole.CURRENT
+    ) -> ContainerStatus:
+        """The status of an application's container in `role`, whose state is
+        MISSING when the application has none."""
         try:
-            attributes = await self._call(self._container(application_id).show())
+            attributes = await self._call(self._container(application_id, role).show())
         except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
@@ -341,20 +346,26 @@ class DockerService:
             return None
         return "".join(output).splitlines()
 
-    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
-        """Waits until an application's container accepts TCP connections on
-        `port`, reaching it by name on the deployed applications' network.
+    async def wait_until_serving(
+        self,
+        application_id: uuid.UUID,
+        port: int,
+        role: ContainerRole = ContainerRole.CURRENT,
+    ) -> None:
+        """Waits until an application's container in `role` accepts TCP
+        connections on `port`, reaching it by name on the deployed applications'
+        network.
 
-        Raises ContainerNotServingError when the application has no container,
-        when the container has exited since it started, even if its restart
-        policy started it again, or when `health_check_timeout` seconds pass
-        first, with the last attempt's error. The time limit counts the attempts
-        alone: each call to the daemon has its own."""
-        name = container_name(application_id)
+        Raises ContainerNotServingError when the application has no container in
+        `role`, when the container has exited since it started, even if its
+        restart policy started it again, or when `health_check_timeout` seconds
+        pass first, with the last attempt's error. The time limit counts the
+        attempts alone: each call to the daemon has its own."""
+        name = container_name(application_id, role)
         before_serving = f"before accepting connections on port {port}"
         deadline = time.monotonic() + self.health_check_timeout
         while True:
-            status = await self.container_status(application_id)
+            status = await self.container_status(application_id, role)
             if status.state is ContainerState.MISSING:
                 raise ContainerNotServingError(f"Container {name} does not exist")
             if status.state is not ContainerState.RUNNING:
@@ -377,10 +388,12 @@ class DockerService:
                 )
             await asyncio.sleep(HEALTH_CHECK_INTERVAL_SECONDS)
 
-    def _container(self, application_id: uuid.UUID) -> DockerContainer:
-        """An application's container, addressed by its name, which the daemon
-        looks up on each call."""
-        return self.client.containers.container(container_name(application_id))
+    def _container(
+        self, application_id: uuid.UUID, role: ContainerRole = ContainerRole.CURRENT
+    ) -> DockerContainer:
+        """An application's container in `role`, addressed by its name, which the
+        daemon looks up on each call."""
+        return self.client.containers.container(container_name(application_id, role))
 
     async def _on_container(self, operation: Awaitable[None], grace: float) -> bool:
         """Awaits `operation` on an application's container as `_call` does, and

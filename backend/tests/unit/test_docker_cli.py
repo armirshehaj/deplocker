@@ -1,9 +1,14 @@
+import uuid
 from pathlib import Path
 
+import anyio
 import pytest
 from typer.testing import CliRunner
 
 from app.cli import app
+from app.services.docker import ResourceLimits
+from app.utils.docker.names import ContainerRole
+from tests.deployment_fakes import FakeDockerService
 
 
 @pytest.mark.usefixtures("unreachable_daemon")
@@ -13,11 +18,13 @@ from app.cli import app
         ["version"],
         ["network"],
         ["run", "busybox:1.36"],
+        ["run", "busybox:1.36", "--next"],
         ["stop", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["remove", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["status", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["logs", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["probe", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "--port", "8000"],
+        ["probe", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "--port", "8000", "--next"],
     ],
 )
 def test_command_without_a_daemon(command: list[str]) -> None:
@@ -25,6 +32,30 @@ def test_command_without_a_daemon(command: list[str]) -> None:
 
     assert result.exit_code == 1
     assert "Docker daemon is unreachable" in result.stderr
+
+
+@pytest.mark.usefixtures("unreachable_daemon")
+def test_probe_of_the_next_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    application_id = uuid.uuid4()
+    docker = FakeDockerService()
+    anyio.run(
+        docker.run_container,
+        application_id,
+        "busybox:1.36",
+        {},
+        ResourceLimits(memory_mb=64, cpus=0.5),
+        ContainerRole.NEXT,
+    )
+    monkeypatch.setattr("app.cli.docker.DockerService", lambda client, **_: docker)
+
+    result = CliRunner().invoke(
+        app, ["docker", "probe", str(application_id), "--port", "8000", "--next"]
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        f"deplocker-app-{application_id}-next accepts connections on port 8000\n"
+    )
 
 
 @pytest.mark.usefixtures("unreachable_daemon")

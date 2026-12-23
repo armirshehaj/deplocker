@@ -1,8 +1,8 @@
-"""Stand-ins for the Git and Docker services, for tests of the deployment pipeline
-that need neither a repository nor a Docker daemon. A `Gate` holds them at the
-start of a phase, so a test can look at the deployment or cancel it meanwhile,
-and `fail_at` has them fail in a phase with the error the real service raises
-there."""
+"""Stand-ins for the Git and Docker services, which let tests of the deployment
+pipeline and of the `deplocker` commands run without a repository or a Docker
+daemon. A `Gate` holds them at the start of a phase, so a test can look at the
+deployment or cancel it meanwhile, and `fail_at` has them fail in a phase with
+the error the real service raises there."""
 
 import asyncio
 import secrets
@@ -23,7 +23,7 @@ from app.services.docker import (
     ResourceLimits,
 )
 from app.services.git import BranchNotFoundError, Commit, GitService
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 
 # The lines every fake build writes
 BUILD_OUTPUT = ["#1 [internal] load build definition from Dockerfile", "#2 DONE 0.1s"]
@@ -127,10 +127,11 @@ class FakeDockerService(DockerService):
         image: str,
         environment: Mapping[str, str],
         limits: ResourceLimits,
+        role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
         if self.fail_at is DeploymentStatus.DEPLOYING:
             raise ImageNotFoundError(f"Image {image} does not exist")
-        name = container_name(application_id)
+        name = container_name(application_id, role)
         if name in self.containers:
             raise ContainerNameTakenError(f"Container {name} already exists")
         container = FakeContainer(
@@ -142,10 +143,15 @@ class FakeDockerService(DockerService):
         self.containers[name] = container
         return Container(id=container.id, name=name)
 
-    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
+    async def wait_until_serving(
+        self,
+        application_id: uuid.UUID,
+        port: int,
+        role: ContainerRole = ContainerRole.CURRENT,
+    ) -> None:
         await self.gate.enter(DeploymentStatus.HEALTH_CHECKING)
         self.probed_ports.append(port)
-        name = container_name(application_id)
+        name = container_name(application_id, role)
         if self.fail_at is DeploymentStatus.HEALTH_CHECKING:
             raise ContainerNotServingError(
                 f"Container {name} exited with code 1 before accepting connections "
