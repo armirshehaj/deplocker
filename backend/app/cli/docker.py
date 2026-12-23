@@ -305,6 +305,28 @@ async def probe(
 
 @app.command()
 @async_command
+async def switch(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+) -> None:
+    """Hand an application's name to its next version: the container that serves
+    steps aside as the previous version and runs on, and the next version takes
+    the name."""
+    try:
+        async with docker_client() as client:
+            stepped_aside = await DockerService(client).switch_to_next(application_id)
+    except DockerError as error:
+        typer.secho(str(error), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from error
+
+    name = container_name(application_id)
+    next_version = container_name(application_id, ContainerRole.NEXT)
+    previous = container_name(application_id, ContainerRole.PREVIOUS)
+    typer.echo(f"Serving     {name}, formerly {next_version}")
+    typer.echo(f"Previous    {previous if stepped_aside else 'none'}")
+
+
+@app.command()
+@async_command
 async def logs(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
     lines: Annotated[
