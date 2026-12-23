@@ -4,7 +4,7 @@ import uuid
 import pytest
 
 from app.core.docker import docker_client
-from app.services.docker import DockerService, DockerUnavailableError
+from app.services.docker import DaemonError, DockerService, DockerUnavailableError
 
 
 @pytest.mark.anyio
@@ -40,6 +40,27 @@ async def test_stop_waits_out_its_grace_period() -> None:
         async with docker_client() as client:
             service = DockerService(client, stop_timeout=1, daemon_timeout=0.5)
             await service.stop_container(application_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("silent_daemon")
+async def test_health_check_blames_a_daemon_that_never_answers() -> None:
+    with pytest.raises(DockerUnavailableError, match=r"no answer within 0\.5s"):
+        async with docker_client() as client:
+            service = DockerService(
+                client, health_check_timeout=0.5, daemon_timeout=0.5
+            )
+            await service.wait_until_serving(uuid.uuid4(), 8000)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("refusing_daemon")
+async def test_a_refusal_by_the_daemon_raises_the_service_s_own_error() -> None:
+    with pytest.raises(DaemonError, match="driver failed to remove") as raised:
+        async with docker_client() as client:
+            await DockerService(client).remove_container(uuid.uuid4())
+
+    assert raised.value.status == 500
 
 
 @pytest.mark.anyio

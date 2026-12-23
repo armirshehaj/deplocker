@@ -56,6 +56,34 @@ async def test_foreign_resource_is_not_found(
 
 
 @pytest.mark.anyio
+async def test_log_of_foreign_deployment_is_not_found(
+    authenticated_client: AsyncClient, foreign_deployment: DeploymentModel
+) -> None:
+    response = await authenticated_client.get(
+        f"/deployments/{foreign_deployment.id}/logs"
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_cancel_of_foreign_deployment_is_not_found(
+    authenticated_client: AsyncClient,
+    test_db_session: AsyncSession,
+    foreign_deployment: DeploymentModel,
+) -> None:
+    response = await authenticated_client.post(
+        f"/deployments/{foreign_deployment.id}/cancel"
+    )
+    assert response.status_code == 404
+
+    stored = await test_db_session.get(
+        DeploymentModel, foreign_deployment.id, populate_existing=True
+    )
+    assert stored is not None
+    assert stored.cancel_requested_at is None
+
+
+@pytest.mark.anyio
 async def test_create_project_in_foreign_organization(
     authenticated_client: AsyncClient, foreign_project: ProjectModel
 ) -> None:
@@ -102,11 +130,11 @@ async def test_create_application_in_foreign_project(
 
 
 @pytest.mark.anyio
-async def test_create_deployment_of_foreign_application(
+async def test_deploy_foreign_application(
     authenticated_client: AsyncClient, foreign_application: ApplicationModel
 ) -> None:
     response = await authenticated_client.post(
-        "/deployments", json={"application_id": str(foreign_application.id)}
+        f"/applications/{foreign_application.id}/deploy"
     )
     assert response.status_code == 404
 
@@ -164,9 +192,9 @@ async def test_list_deployments_leaves_out_foreign_ones(
     foreign_deployment: DeploymentModel,
 ) -> None:
     create_response = await authenticated_client.post(
-        "/deployments", json={"application_id": application_create_test.json()["id"]}
+        f"/applications/{application_create_test.json()['id']}/deploy"
     )
-    assert create_response.status_code == 201
+    assert create_response.status_code == 202
 
     response = await authenticated_client.get("/deployments/")
     assert response.status_code == 200
