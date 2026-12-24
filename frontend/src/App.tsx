@@ -10,28 +10,15 @@ import { ActivateAccount } from "./components/auth/ActivateAccount";
 import { ConfirmationPending } from "./components/auth/ConfirmationPending";
 import Login from "./components/auth/Login";
 import Dashboard from "./components/dashboard/Dashboard";
-import { AuthContext, AuthProvider } from "./contexts/AuthContext";
-import { MenuContext, MenuContextProvider } from "./contexts/MenuContext";
-import { useContext } from "react";
+import { AuthProvider } from "./contexts/AuthContext";
+import { MenuContextProvider } from "./contexts/MenuContext";
 
 export default function App() {
-  const isSessionActive = useContext(AuthContext);
-  const [currentMenu] = useContext(MenuContext);
-
   return (
     <BrowserRouter>
       <Routes>
         {/* Public pages */}
-        <Route
-          path="/login"
-          element={
-            !isSessionActive ? (
-              <Login />
-            ) : (
-              <Navigate to={`/dashboard/${currentMenu}`} replace />
-            )
-          }
-        />
+        <Route path="/login" element={<Login />} />
         <Route path="/register" element={<SignupForm />} />
         <Route path="/account/confirm" element={<ActivateAccount />} />
         <Route path="/account/pending" element={<ConfirmationPending />} />
