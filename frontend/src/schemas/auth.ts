@@ -9,13 +9,20 @@ export const RegisterRequest = z
     username: z
       .string()
       .min(2, "Username must be at least 2 characters.")
-      .optional(),
+      .max(64, "Username must be at most 64 characters.")
+      .regex(
+        /^[A-Za-z0-9._-]+$/,
+        "Use only letters, digits, dots, underscores and hyphens.",
+      ),
     email: z.email("Please, provide a valid email address."),
-    full_name: z.string().min(1),
+    full_name: z
+      .string()
+      .min(1, "Please, provide your full name.")
+      .max(255, "Full name must be at most 255 characters."),
     password: z
       .string()
       .min(8, "Password must be at least 8 characters long.")
-      .optional(),
+      .max(128, "Password must be at most 128 characters long."),
     confirm_password: z.string().optional(),
   })
   .refine((values) => values.confirm_password === values.password, {

@@ -10,6 +10,7 @@ from app.core.conf import settings
 from app.models import UserModel
 from app.schemas.auth import UserRole
 from app.utils.auth.shared import OAUTH_STATE_COOKIE
+from tests.integration.conftest import AUTH_TEST_USER
 from tests.oauth_browser import call_back
 
 GOOGLE_USER = {
@@ -115,7 +116,8 @@ async def test_google_callback_confirms_unconfirmed_account(
     client: AsyncClient, test_db_session: AsyncSession
 ) -> None:
     """A callback for an email that signed up with a password but never
-    confirmed it should confirm the account, since Google verified the address."""
+    confirmed it should confirm the account, since Google verified the address,
+    and end the use of that password, which anyone could have chosen."""
 
     await client.post(
         "/auth/register",
@@ -146,6 +148,12 @@ async def test_google_callback_confirms_unconfirmed_account(
     assert db_user is not None
     assert db_user.username == "oauth_user"
     assert db_user.is_active is True
+
+    login = await client.post(
+        "/auth/login",
+        data={"username": "oauth_user", "password": "OAuthUser2026!"},
+    )
+    assert login.status_code == 401
 
 
 @pytest.mark.anyio
@@ -231,3 +239,35 @@ async def test_google_callback_without_code(client: AsyncClient) -> None:
 
     assert response.status_code == 307
     assert _error_code(response.headers["location"]) == "missing_code"
+
+
+@pytest.mark.anyio
+async def test_google_callback_keeps_a_confirmed_accounts_password(
+    authenticated_client: AsyncClient,
+) -> None:
+    with (
+        patch(
+            "app.routers.auth.google_oauth.fetch_google_access_token",
+            new=AsyncMock(return_value={"access_token": "valid-access-token"}),
+        ),
+        patch(
+            "app.routers.auth.google_oauth.fetch_google_user_info",
+            new=AsyncMock(
+                return_value={
+                    "email": AUTH_TEST_USER["email"],
+                    "name": AUTH_TEST_USER["full_name"],
+                    "email_verified": True,
+                }
+            ),
+        ),
+    ):
+        await call_back(authenticated_client, "google", code="valid-auth-code")
+
+    login = await authenticated_client.post(
+        "/auth/login",
+        data={
+            "username": AUTH_TEST_USER["username"],
+            "password": AUTH_TEST_USER["password"],
+        },
+    )
+    assert login.status_code == 200

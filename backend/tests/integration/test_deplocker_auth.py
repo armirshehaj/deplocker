@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
+from urllib.parse import urlencode
 
+import jwt
 import pytest
 from email_validator import EmailUndeliverableError
 from httpx import AsyncClient
@@ -54,15 +56,17 @@ async def test_register(client: AsyncClient) -> None:
 async def test_register_sends_confirmation_email(
     client: AsyncClient, mock_smtp: MagicMock
 ) -> None:
-    await client.post("/auth/register", json=REGISTER_PAYLOAD)
+    email = "armir+deplocker@gmail.com"
+    await client.post("/auth/register", json={**REGISTER_PAYLOAD, "email": email})
 
     server = mock_smtp.return_value.__enter__.return_value
     server.send_message.assert_called_once()
     message = server.send_message.call_args.args[0]
 
-    assert message["To"] == REGISTER_PAYLOAD["email"]
+    assert message["To"] == email
     assert (
-        f"/account/confirm?email={REGISTER_PAYLOAD['email']}" in message.get_content()
+        f"/account/confirm?{urlencode({'email': email})}&"
+        in message.get_content().replace("&amp;", "&")
     )
 
 
@@ -416,3 +420,40 @@ async def test_session_check(client: AsyncClient) -> None:
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "token",
+    [
+        "not-a-token",
+        jwt.encode({"sub": REGISTER_PAYLOAD["email"]}, "x" * 32, algorithm="HS256"),
+        generate_jwt(sub=REGISTER_PAYLOAD["email"], expire_minutes=-1),
+    ],
+    ids=["malformed", "signed with another key", "expired"],
+)
+async def test_confirm_refuses_an_unusable_token(
+    client: AsyncClient, test_db_session: AsyncSession, token: str
+) -> None:
+    await client.post("/auth/register", json=REGISTER_PAYLOAD)
+
+    response = await client.post(
+        "/auth/account/confirm",
+        params={"email": REGISTER_PAYLOAD["email"], "token": token},
+    )
+
+    assert response.status_code == 401
+    db_user = await test_db_session.scalar(
+        select(UserModel).where(UserModel.email == REGISTER_PAYLOAD["email"])
+    )
+    assert db_user is not None
+    assert db_user.is_active is False
+
+
+@pytest.mark.anyio
+async def test_register_refuses_an_overlong_username(client: AsyncClient) -> None:
+    response = await client.post(
+        "/auth/register", json={**REGISTER_PAYLOAD, "username": "a" * 300}
+    )
+
+    assert response.status_code == 422

@@ -1,9 +1,15 @@
 import uuid
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+# Letters, digits, dots, underscores and hyphens. Without an @, a username cannot
+# pass for an email address at login, which accepts either.
+Username = Annotated[
+    str, Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+]
 
 
 # A user's platform-wide role; their role in an organization is an OrganizationRole
@@ -18,10 +24,10 @@ class UserBase(BaseModel):
 
 
 class UserRegister(BaseModel):
-    username: str
+    username: Username
     email: EmailStr
-    full_name: str
-    password: str
+    full_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
 
 
 class UserRegisterResponse(BaseModel):

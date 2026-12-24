@@ -14,7 +14,6 @@ from fastapi.security import OAuth2PasswordRequestForm  # noqa: TC002
 from pydantic import EmailStr  # noqa: TC002
 from sqlalchemy import exists, func, not_, select
 
-from app.core import redis
 from app.core.conf import settings
 from app.core.database import get_db_session
 from app.models import UserModel
@@ -117,10 +116,15 @@ async def confirm_new_account(
         )
 
     except jwt.ExpiredSignatureError as exc:
-        await redis.client.set("expired_activation:email", email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Activation token has expired. Please request a new confirmation email.",
+        ) from exc
+
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Activation token is invalid. Please request a new confirmation email.",
         ) from exc
 
     subject: str | None = token_data.get("sub")

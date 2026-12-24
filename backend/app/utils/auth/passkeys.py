@@ -59,11 +59,10 @@ async def _store_challenge(key: str, challenge: bytes) -> None:
 
 async def _pop_challenge(key: str) -> bytes:
     """Reads a challenge and burns it, so an assertion can only be played once."""
-    stored: bytes | None = await redis.client.get(key)
+    stored: bytes | None = await redis.client.getdel(key)
     if stored is None:
         raise _expired_challenge()
 
-    await redis.client.delete(key)
     return base64url_to_bytes(stored.decode())
 
 
