@@ -11,6 +11,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && pip uninstall -y pip
 
+# Python's standard library and the installed packages are compiled into the image,
+# so each deplocker command starts without compiling them
+RUN python -m compileall -q /usr/local/lib/python3.*
+ENV UV_COMPILE_BYTECODE=1
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # The Docker command line and its buildx plugin build deployments' images with
