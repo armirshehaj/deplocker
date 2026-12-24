@@ -19,7 +19,7 @@ import aiohttp
 from aiodocker.containers import DockerContainer
 
 from app.core.conf import settings
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 
 if TYPE_CHECKING:
     from aiodocker.types import JSONObject
@@ -86,7 +86,7 @@ class ImageNotFoundError(DockerError):
 
 
 class ContainerNameTakenError(DockerError):
-    """The application already has a container."""
+    """The application already has a container in that role."""
 
 
 class ContainerNotServingError(DockerError):
@@ -234,15 +234,18 @@ class DockerService:
         image: str,
         environment: Mapping[str, str],
         limits: ResourceLimits,
+        role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
-        """Starts an application's container from `image`, with `environment` as its
-        environment variables, using no more than `limits`. It joins the deployed
-        applications' network under the application's container name and
-        publishes no port on the host, so it is reachable on that network alone.
+        """Starts an application's container in `role` from `image`, with
+        `environment` as its environment variables, using no more than `limits`.
+        It joins the deployed applications' network under the container name of
+        `role` and publishes no port on the host, so it is reachable on that
+        network alone.
 
         Raises ImageNotFoundError when the daemon holds no `image`, and
-        ContainerNameTakenError when the application already has a container."""
-        name = container_name(application_id)
+        ContainerNameTakenError when the application already has a container in
+        `role`."""
+        name = container_name(application_id, role)
         memory = limits.memory_mb * 1024 * 1024
         config: JSONObject = {
             "Image": image,
@@ -296,19 +299,15 @@ class DockerService:
         """Stops an application's container as `stop_container` does, then removes
         it. Returns whether the application had a container; one already gone is
         not an error."""
-        container = self._container(application_id)
+        return await self._remove(container_name(application_id))
 
-        async def remove() -> None:
-            await container.stop(t=self.stop_timeout)
-            await container.delete()
-
-        return await self._on_container(remove(), grace=self.stop_timeout)
-
-    async def container_status(self, application_id: uuid.UUID) -> ContainerStatus:
-        """The status of an application's container, whose state is MISSING when
-        the application has none."""
+    async def container_status(
+        self, application_id: uuid.UUID, role: ContainerRole = ContainerRole.CURRENT
+    ) -> ContainerStatus:
+        """The status of an application's container in `role`, whose state is
+        MISSING when the application has none."""
         try:
-            attributes = await self._call(self._container(application_id).show())
+            attributes = await self._call(self._container(application_id, role).show())
         except DaemonError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
@@ -341,20 +340,26 @@ class DockerService:
             return None
         return "".join(output).splitlines()
 
-    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
-        """Waits until an application's container accepts TCP connections on
-        `port`, reaching it by name on the deployed applications' network.
+    async def wait_until_serving(
+        self,
+        application_id: uuid.UUID,
+        port: int,
+        role: ContainerRole = ContainerRole.CURRENT,
+    ) -> None:
+        """Waits until an application's container in `role` accepts TCP
+        connections on `port`, reaching it by name on the deployed applications'
+        network.
 
-        Raises ContainerNotServingError when the application has no container,
-        when the container has exited since it started, even if its restart
-        policy started it again, or when `health_check_timeout` seconds pass
-        first, with the last attempt's error. The time limit counts the attempts
-        alone: each call to the daemon has its own."""
-        name = container_name(application_id)
+        Raises ContainerNotServingError when the application has no container in
+        `role`, when the container has exited since it started, even if its
+        restart policy started it again, or when `health_check_timeout` seconds
+        pass first, with the last attempt's error. The time limit counts the
+        attempts alone: each call to the daemon has its own."""
+        name = container_name(application_id, role)
         before_serving = f"before accepting connections on port {port}"
         deadline = time.monotonic() + self.health_check_timeout
         while True:
-            status = await self.container_status(application_id)
+            status = await self.container_status(application_id, role)
             if status.state is ContainerState.MISSING:
                 raise ContainerNotServingError(f"Container {name} does not exist")
             if status.state is not ContainerState.RUNNING:
@@ -377,10 +382,102 @@ class DockerService:
                 )
             await asyncio.sleep(HEALTH_CHECK_INTERVAL_SECONDS)
 
-    def _container(self, application_id: uuid.UUID) -> DockerContainer:
-        """An application's container, addressed by its name, which the daemon
-        looks up on each call."""
-        return self.client.containers.container(container_name(application_id))
+    async def switch_to_next(self, application_id: uuid.UUID) -> bool:
+        """Hands the application's container name to its next version with two
+        renames: the container that serves becomes the previous version, which
+        runs on, then the next version takes the name. Returns whether a container
+        served and stepped aside; without one, the next version takes the name
+        alone.
+
+        Raises DaemonError with status 404 when the application has no next
+        version, and 409 when a container serves while its previous version is
+        still there. When the next version cannot take the name, the container
+        that stepped aside takes it back before the error is raised. When the
+        daemon does not answer, the switch may be left done or half done."""
+        name = container_name(application_id)
+        next_version = container_name(application_id, ContainerRole.NEXT)
+        previous = container_name(application_id, ContainerRole.PREVIOUS)
+        try:
+            await self._rename(name, previous)
+            stepped_aside = True
+        except DaemonError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            stepped_aside = False
+        try:
+            await self._rename(next_version, name)
+        except DockerError:
+            if stepped_aside:
+                with contextlib.suppress(DockerError):
+                    await self._rename(previous, name)
+            raise
+        return stepped_aside
+
+    async def restore_containers(
+        self, application_id: uuid.UUID, recorded: str | None
+    ) -> str | None:
+        """Leaves an application one container at most, under its name: the
+        previous version takes the name back unless the `recorded` container holds
+        it, then the next and previous versions are removed. Returns the id of the
+        container that holds the name afterwards, or None when none does.
+
+        A container under the name that is not the recorded one makes way as the
+        next version, and so is removed, when a previous version takes the name
+        back; otherwise it keeps the name. The name is given back before anything
+        is removed. A restore cut short by an error leaves containers the next one
+        restores, and a restore of restored containers changes nothing.
+
+        Raises DaemonError with status 409, before changing anything, when a
+        container the record does not name holds the name while both a previous
+        and a next version are there."""
+        name = container_name(application_id)
+        next_version = container_name(application_id, ContainerRole.NEXT)
+        previous = container_name(application_id, ContainerRole.PREVIOUS)
+        holder = await self._container_id(name)
+        if holder is None or holder != recorded:
+            previous_id = await self._container_id(previous)
+            if previous_id is not None:
+                if holder is not None:
+                    await self._rename(name, next_version)
+                await self._rename(previous, name)
+                holder = previous_id
+        await self._remove(next_version)
+        await self._remove(previous)
+        return holder
+
+    def _container(
+        self, application_id: uuid.UUID, role: ContainerRole = ContainerRole.CURRENT
+    ) -> DockerContainer:
+        """An application's container in `role`, addressed by its name, which the
+        daemon looks up on each call."""
+        return self.client.containers.container(container_name(application_id, role))
+
+    async def _container_id(self, name: str) -> str | None:
+        """The id of the container named `name`, or None when there is none."""
+        try:
+            attributes = await self._call(self.client.containers.container(name).show())
+        except DaemonError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            return None
+        return str(attributes["Id"])
+
+    async def _rename(self, name: str, new_name: str) -> None:
+        """Renames the container named `name` to `new_name`. Raises DaemonError,
+        with status 404 when no container is named `name`, and 409 when another
+        container holds `new_name`."""
+        await self._call(self.client.containers.container(name).rename(new_name))
+
+    async def _remove(self, name: str) -> bool:
+        """Stops the container named `name` as `stop_container` does, then removes
+        it. Returns whether it existed."""
+        container = self.client.containers.container(name)
+
+        async def remove() -> None:
+            await container.stop(t=self.stop_timeout)
+            await container.delete()
+
+        return await self._on_container(remove(), grace=self.stop_timeout)
 
     async def _on_container(self, operation: Awaitable[None], grace: float) -> bool:
         """Awaits `operation` on an application's container as `_call` does, and

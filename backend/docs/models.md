@@ -220,8 +220,8 @@ Its configuration says where the code lives and how to run it:
 
 `status` is one of `created` (the default), `deploying`, `running`,
 `unhealthy` (running, but failing health checks), `stopped`, `failed` or
-`deleting`. The deployment pipeline writes `running` and `failed`; nothing
-writes the others yet.
+`deleting`. The deployment pipeline writes `running`; nothing writes the
+others yet.
 
 `memory_limit_mb` and `cpu_limit` bound the resources its container may use:
 memory in MB, and a number of the host's CPUs. An application records them from
@@ -232,10 +232,10 @@ tenant cannot raise its own.
 `container_id` and `image_tag` name the container the application runs and the
 image it was started from, and `last_deployed_at` is when its last successful
 deployment ended. A successful deployment records them with `running`, in the
-transaction that records its success. One that fails or is cancelled once it
-has begun replacing the application's container records `failed` and empties
-`container_id` and `image_tag`; one that stops before leaves the application as
-it was.
+transaction that records its success, as its new container takes the
+application's name. A deployment that fails, is cancelled or is interrupted
+leaves the application as it was: the container the record names keeps
+serving, and an application whose first deployment fails stays `created`.
 
 Deleting an application deletes its deployments. An application with a
 deployment in progress is not deleted until that deployment finishes or is
@@ -248,8 +248,12 @@ One row per attempt to deploy an application.
 - `status` follows the steps of a deployment: `pending` → `cloning` →
   `building` → `deploying` → `health_checking`, ending in `success`, `failed`
   or `cancelled`. New deployments start as `pending`, and the deployment
-  pipeline moves them through the steps, recording each as it starts. A state
-  machine decides which status may follow which:
+  pipeline moves them through the steps, recording each as it starts. In
+  `deploying` it starts the new version beside the one that serves, and in
+  `health_checking` it waits for that version to accept connections, reaching
+  it by its `-next` name; the new version takes the application's name only
+  as the success is recorded. A state machine decides which status may follow
+  which:
 
   | From | May move to |
   | --- | --- |
@@ -273,11 +277,11 @@ One row per attempt to deploy an application.
   subject line of its message, so a deployment can be told apart from the
   others without looking it up in the repository.
 - `image_tag` is the image built from that commit, and `container_id` the
-  container started from that image. The pipeline records the commit and the
-  tag as the build starts, and the container once it starts. `error_message`
-  says why the deployment did not succeed: the error of the phase that failed,
-  that the deployment was interrupted or cancelled, or that it failed
-  unexpectedly.
+  container started from that image as the new version, which stays only if
+  the deployment succeeds. The pipeline records the commit and the tag as the
+  build starts, and the container once it starts. `error_message` says why the
+  deployment did not succeed: the error of the phase that failed, that the
+  deployment was interrupted or cancelled, or that it failed unexpectedly.
 - `log_uri` is the path of the deployment's log file, which holds the build's
   output, and `log_size` is that file's size in bytes. The pipeline records the
   path as the build starts, and the size once the build ends or the deployment

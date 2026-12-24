@@ -2,15 +2,22 @@ import asyncio
 import logging
 import tempfile
 import uuid
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import Session
 
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus, LogLine
-from app.services.deployment import DeploymentInProgressError, DeploymentService
+from app.services.deployment import (
+    DeploymentFinishedError,
+    DeploymentInProgressError,
+    DeploymentService,
+)
 from app.services.deployment_pipeline import (
     CANCELLED,
     INTERRUPTED,
@@ -21,7 +28,7 @@ from app.services.docker import DaemonError, ResourceLimits
 from app.services.git import Commit
 from app.utils.deployments.logs import log_path
 from app.utils.deployments.progress import follow_deployment
-from app.utils.docker.names import container_name, image_tag
+from app.utils.docker.names import ContainerRole, container_name, image_tag
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
     COMMIT,
@@ -43,8 +50,8 @@ PHASES = [
 ]
 
 # The error a failure in each phase of the fakes records, where {image} stands for
-# the tag of the image the deployment builds, {container} for its container's
-# name and {port} for the application's port
+# the tag of the image the deployment builds, {container} for the name of its new
+# version's container and {port} for the application's port
 FAILURES = [
     (DeploymentStatus.CLONING, "Branch 'main' not found in the repository"),
     (DeploymentStatus.BUILDING, "Build failed with exit status 1"),
@@ -100,23 +107,50 @@ async def cancel(
 
 
 def hold_the_cleanup(docker: FakeDockerService) -> tuple[asyncio.Event, asyncio.Event]:
-    """Holds the deployment's second removal of the application's container, its
-    cleanup's, until the second event returned is set; the first is set once that
-    removal starts."""
+    """Holds the first removal of a container there is, the cleanup's removal of
+    the deployment's new version, until the second event returned is set; the
+    first is set once that removal starts."""
     removing, release = asyncio.Event(), asyncio.Event()
-    removals = 0
-    remove = docker.remove_container
+    remove = docker._remove
 
-    async def remove_once_released(application_id: uuid.UUID) -> bool:
-        nonlocal removals
-        removals += 1
-        if removals == 2:
+    async def remove_once_released(name: str) -> bool:
+        if name in docker.containers and not removing.is_set():
             removing.set()
             await release.wait()
-        return await remove(application_id)
+        return await remove(name)
 
-    docker.remove_container = remove_once_released  # type: ignore[method-assign]
+    docker._remove = remove_once_released  # type: ignore[method-assign]
     return removing, release
+
+
+def hold_the_switch(docker: FakeDockerService) -> tuple[asyncio.Event, asyncio.Event]:
+    """Holds the first rename, the switch's, until the second event returned is
+    set; the first is set once that rename starts."""
+    renaming, release = asyncio.Event(), asyncio.Event()
+    rename = docker._rename
+
+    async def rename_once_released(name: str, new_name: str) -> None:
+        if not renaming.is_set():
+            renaming.set()
+            await release.wait()
+        await rename(name, new_name)
+
+    docker._rename = rename_once_released  # type: ignore[method-assign]
+    return renaming, release
+
+
+async def start(
+    docker: FakeDockerService, application_id: uuid.UUID, role: ContainerRole
+) -> None:
+    """Starts a container of the application under the name of `role`, as a
+    deployment cut short leaves one."""
+    await docker.run_container(
+        application_id,
+        image_tag(application_id, COMMIT.hash),
+        {},
+        ResourceLimits(memory_mb=256, cpus=0.5),
+        role,
+    )
 
 
 async def advance(
@@ -238,7 +272,7 @@ async def test_a_client_polling_the_deployment_sees_its_phases_and_build_output(
     assert [line.line for line in lines if isinstance(line, LogLine)] == BUILD_OUTPUT
 
 
-async def test_a_redeploy_replaces_the_container(
+async def test_a_redeploy_hands_the_name_to_the_new_version_once_it_serves(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
 ) -> None:
@@ -246,20 +280,33 @@ async def test_a_redeploy_replaces_the_container(
     pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
     first_id = await new_deployment(committed_session_factory, committed_application.id)
     await pipeline.execute(first_id)
+    docker.history.clear()
 
     second_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
     await pipeline.execute(second_id)
 
+    name = container_name(committed_application.id)
+    next_version = container_name(committed_application.id, ContainerRole.NEXT)
+    previous = container_name(committed_application.id, ContainerRole.PREVIOUS)
+    assert docker.history == [
+        ("run", next_version),
+        ("probe", next_version),
+        ("rename", name, previous),
+        ("rename", next_version, name),
+        ("remove", previous),
+    ]
     first = await read_deployment(committed_session_factory, first_id)
     second = await read_deployment(committed_session_factory, second_id)
     assert second.status == DeploymentStatus.SUCCESS
-    assert list(docker.containers) == [container_name(committed_application.id)]
-    assert docker.containers[container_name(committed_application.id)].id == (
-        second.container_id
-    )
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == second.container_id
     assert second.container_id != first.container_id
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.container_id == second.container_id
 
 
 @pytest.mark.parametrize(("phase", "error"), FAILURES)
@@ -284,7 +331,7 @@ async def test_a_failure_in_any_phase_is_recorded_and_leaves_nothing_behind(
     assert deployment.status == DeploymentStatus.FAILED
     assert deployment.error_message == error.format(
         image=image_tag(committed_application.id, COMMIT.hash),
-        container=container_name(committed_application.id),
+        container=container_name(committed_application.id, ContainerRole.NEXT),
         port=committed_application.port,
     )
     assert deployment.completed_at is not None
@@ -297,25 +344,15 @@ async def test_a_failure_in_any_phase_is_recorded_and_leaves_nothing_behind(
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    replaced = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
-    assert application.status == (AppStatus.FAILED if replaced else AppStatus.CREATED)
+    assert application.status == AppStatus.CREATED
     assert application.container_id is None
 
 
-@pytest.mark.parametrize(
-    ("phase", "kept"),
-    [
-        (DeploymentStatus.CLONING, True),
-        (DeploymentStatus.BUILDING, True),
-        (DeploymentStatus.DEPLOYING, False),
-        (DeploymentStatus.HEALTH_CHECKING, False),
-    ],
-)
-async def test_a_failed_redeploy_keeps_the_running_container_until_it_replaces_it(
+@pytest.mark.parametrize("phase", PHASES)
+async def test_a_failed_redeploy_leaves_the_running_version_and_its_record(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
     phase: DeploymentStatus,
-    kept: bool,
 ) -> None:
     git = FakeGitService()
     docker = FakeDockerService()
@@ -329,17 +366,254 @@ async def test_a_failed_redeploy_keeps_the_running_container_until_it_replaces_i
         await new_deployment(committed_session_factory, committed_application.id)
     )
 
-    assert docker.containers == (running if kept else {})
+    assert docker.containers == running
     first = await read_deployment(committed_session_factory, first_id)
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert (application.status, application.container_id, application.image_tag) == (
-        (AppStatus.RUNNING, first.container_id, first.image_tag)
-        if kept
-        else (AppStatus.FAILED, None, None)
-    )
+    assert application.status == AppStatus.RUNNING
+    assert application.container_id == first.container_id
+    assert application.image_tag == first.image_tag
     assert application.last_deployed_at == first.completed_at
+
+
+async def test_a_failure_during_the_switch_leaves_the_running_version_its_name(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    first_id = await new_deployment(committed_session_factory, committed_application.id)
+    await pipeline.execute(first_id)
+    running = dict(docker.containers)
+    name = container_name(committed_application.id)
+    next_version = container_name(committed_application.id, ContainerRole.NEXT)
+    rename = docker._rename
+
+    async def fail_to_take_the_name(old_name: str, new_name: str) -> None:
+        if (old_name, new_name) == (next_version, name):
+            raise DaemonError(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "driver failed to rename the container",
+            )
+        await rename(old_name, new_name)
+
+    monkeypatch.setattr(docker, "_rename", fail_to_take_the_name)
+    second_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await pipeline.execute(second_id)
+
+    second = await read_deployment(committed_session_factory, second_id)
+    assert second.status == DeploymentStatus.FAILED
+    assert second.error_message == "driver failed to rename the container"
+    assert docker.containers == running
+    first = await read_deployment(committed_session_factory, first_id)
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.RUNNING
+    assert application.container_id == first.container_id
+    assert application.image_tag == first.image_tag
+    assert application.last_deployed_at == first.completed_at
+
+
+async def test_a_success_that_cannot_be_recorded_gives_the_name_back(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    first_id = await new_deployment(committed_session_factory, committed_application.id)
+    await pipeline.execute(first_id)
+    running = dict(docker.containers)
+    docker.history.clear()
+    second_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+
+    def refuse_the_success(session: Session, *_: object) -> None:
+        if any(
+            isinstance(record, DeploymentModel)
+            and record.status == DeploymentStatus.SUCCESS
+            for record in session.dirty
+        ):
+            raise RuntimeError("The record cannot be written")
+
+    sqlalchemy_event.listen(Session, "before_flush", refuse_the_success)
+    try:
+        with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+            await pipeline.execute(second_id)
+    finally:
+        sqlalchemy_event.remove(Session, "before_flush", refuse_the_success)
+
+    second = await read_deployment(committed_session_factory, second_id)
+    assert second.status == DeploymentStatus.FAILED
+    assert second.error_message == UNEXPECTED_FAILURE
+    assert "The record cannot be written" in caplog.text
+    name = container_name(committed_application.id)
+    next_version = container_name(committed_application.id, ContainerRole.NEXT)
+    previous = container_name(committed_application.id, ContainerRole.PREVIOUS)
+    # The switch, then the restore that undoes it
+    assert docker.history[2:] == [
+        ("rename", name, previous),
+        ("rename", next_version, name),
+        ("rename", name, next_version),
+        ("rename", previous, name),
+        ("remove", next_version),
+    ]
+    assert docker.containers == running
+    first = await read_deployment(committed_session_factory, first_id)
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.status == AppStatus.RUNNING
+    assert application.container_id == first.container_id
+
+
+async def test_a_cancel_during_the_switch_finds_the_deployment_finished(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    docker = FakeDockerService()
+    renaming, release = hold_the_switch(docker)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await renaming.wait()
+
+    cancelling = asyncio.create_task(cancel(committed_session_factory, deployment_id))
+    await asyncio.sleep(0.2)
+    waited = not cancelling.done()
+    release.set()
+    await execution
+
+    # The cancel waited for the deployment's row, which the switch held locked
+    assert waited
+    with pytest.raises(DeploymentFinishedError):
+        await cancelling
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.SUCCESS
+    assert deployment.cancel_requested_at is None
+    name = container_name(committed_application.id)
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == deployment.container_id
+
+
+async def test_an_api_stop_during_the_switch_lets_the_deployment_succeed(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+    renaming, release = hold_the_switch(docker)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    execution = asyncio.create_task(pipeline.execute(deployment_id))
+    async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
+        await renaming.wait()
+
+    execution.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.SUCCESS
+    # The previous version is removed, and the new one serves under the name
+    name = container_name(committed_application.id)
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == deployment.container_id
+    application = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert application.container_id == deployment.container_id
+
+
+@pytest.mark.parametrize(
+    ("stepped_aside", "left"),
+    [
+        pytest.param(False, ContainerRole.NEXT, id="before-the-switch"),
+        pytest.param(True, ContainerRole.NEXT, id="between-the-renames"),
+        pytest.param(True, ContainerRole.CURRENT, id="after-the-renames"),
+        pytest.param(False, ContainerRole.PREVIOUS, id="after-the-success"),
+    ],
+)
+async def test_the_next_deployment_repairs_a_switch_cut_short(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    stepped_aside: bool,
+    left: ContainerRole,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+    name = container_name(committed_application.id)
+    # A deployment cut short left a container under the name of `left`, with
+    # the recorded version stepped aside or not
+    if stepped_aside:
+        await docker._rename(
+            name, container_name(committed_application.id, ContainerRole.PREVIOUS)
+        )
+    await start(docker, committed_application.id, left)
+
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.SUCCESS
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == deployment.container_id
+
+
+async def test_a_refused_restore_fails_the_deployment_and_changes_nothing(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+    name = container_name(committed_application.id)
+    next_version = container_name(committed_application.id, ContainerRole.NEXT)
+    # The recorded version stepped aside, and containers the record does not name
+    # hold the application's name and the next version's
+    await docker._rename(
+        name, container_name(committed_application.id, ContainerRole.PREVIOUS)
+    )
+    await start(docker, committed_application.id, ContainerRole.CURRENT)
+    await start(docker, committed_application.id, ContainerRole.NEXT)
+    staged = dict(docker.containers)
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+
+    with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
+        await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == (
+        f'Conflict. The container name "/{next_version}" is already in use'
+    )
+    assert "were not restored" in caplog.text
+    assert docker.containers == staged
 
 
 async def test_an_unexpected_error_is_logged_and_recorded_as_such(
@@ -399,8 +673,7 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    replacing = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
-    assert application.status == (AppStatus.FAILED if replacing else AppStatus.CREATED)
+    assert application.status == AppStatus.CREATED
 
 
 @pytest.mark.parametrize("phase", PHASES)
@@ -436,8 +709,7 @@ async def test_a_deployment_cancelled_in_any_phase_stops_and_leaves_nothing_behi
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    replacing = phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING)
-    assert application.status == (AppStatus.FAILED if replacing else AppStatus.CREATED)
+    assert application.status == AppStatus.CREATED
     assert application.container_id is None
 
 
@@ -536,10 +808,10 @@ async def test_a_cleanup_runs_to_its_end_when_the_api_stops_meanwhile(
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert application.status == AppStatus.FAILED
+    assert application.status == AppStatus.CREATED
 
 
-async def test_a_deployment_finished_elsewhere_while_replacing_removes_its_container(
+async def test_a_deployment_finished_elsewhere_removes_its_new_version(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
 ) -> None:
@@ -570,7 +842,7 @@ async def test_a_deployment_finished_elsewhere_while_replacing_removes_its_conta
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert application.status == AppStatus.FAILED
+    assert application.status == AppStatus.CREATED
     assert application.container_id is None
 
 
@@ -597,24 +869,24 @@ async def test_a_deployment_cancelled_before_it_starts_does_nothing(
     assert not caplog.records
 
 
-async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
+async def test_a_container_left_behind_is_logged_and_removed_by_the_next_deployment(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     docker = FakeDockerService(fail_at=DeploymentStatus.HEALTH_CHECKING)
-    removals = 0
-    remove = docker.remove_container
+    remove = docker._remove
 
-    async def remove_while_the_daemon_answers(application_id: uuid.UUID) -> bool:
-        nonlocal removals
-        removals += 1
-        # The removal of the failed deployment's container
-        if removals == 2:
-            raise DaemonError(500, "driver failed to remove the container")
-        return await remove(application_id)
+    async def fail_to_remove(name: str) -> bool:
+        if name in docker.containers:
+            raise DaemonError(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                "driver failed to remove the container",
+            )
+        return await remove(name)
 
-    docker.remove_container = remove_while_the_daemon_answers  # type: ignore[method-assign]
+    monkeypatch.setattr(docker, "_remove", fail_to_remove)
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
@@ -626,15 +898,29 @@ async def test_a_container_left_behind_still_lets_the_failure_be_recorded(
     deployment = await read_deployment(committed_session_factory, deployment_id)
     assert deployment.status == DeploymentStatus.FAILED
     assert "exited with code 1" in (deployment.error_message or "")
-    assert "was not removed" in caplog.text
-    # The application names the container that remains
+    assert "were not restored" in caplog.text
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert application.status == AppStatus.FAILED
-    assert application.container_id == deployment.container_id
-    assert application.image_tag == deployment.image_tag
-    assert deployment.container_id in {c.id for c in docker.containers.values()}
+    assert application.status == AppStatus.CREATED
+    assert application.container_id is None
+    next_version = container_name(committed_application.id, ContainerRole.NEXT)
+    assert list(docker.containers) == [next_version]
+
+    # The daemon removes containers again, and the next deployment's restore
+    # removes the one left behind
+    monkeypatch.undo()
+    docker.fail_at = None
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.SUCCESS
+    name = container_name(committed_application.id)
+    assert list(docker.containers) == [name]
+    assert docker.containers[name].id == deployment.container_id
 
 
 async def test_a_deployment_finished_elsewhere_keeps_its_record(
@@ -672,8 +958,7 @@ async def test_a_deployment_cancelled_before_its_success_is_recorded_is_undone(
     committed_application: ApplicationModel,
 ) -> None:
     # The deployment is cancelled while its health check runs, and its watch is
-    # too slow to notice, so the pipeline's final write, which records the
-    # success, is the one refused
+    # too slow to notice, so the check before the switch is the one that stops it
     gate = Gate(DeploymentStatus.HEALTH_CHECKING)
     docker = FakeDockerService(gate)
     deployment_id = await new_deployment(
@@ -693,10 +978,11 @@ async def test_a_deployment_cancelled_before_its_success_is_recorded_is_undone(
     deployment = await read_deployment(committed_session_factory, deployment_id)
     assert deployment.status == DeploymentStatus.CANCELLED
     assert not docker.containers
+    assert not [step for step in docker.history if step[0] == "rename"]
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert application.status == AppStatus.FAILED
+    assert application.status == AppStatus.CREATED
     assert application.container_id is None
     assert application.image_tag is None
     assert application.last_deployed_at is None
@@ -763,21 +1049,11 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
     assert "The record cannot be written" in caplog.text
 
 
-@pytest.mark.parametrize(
-    ("phase", "kept"),
-    [
-        (DeploymentStatus.PENDING, True),
-        (DeploymentStatus.CLONING, True),
-        (DeploymentStatus.BUILDING, True),
-        (DeploymentStatus.DEPLOYING, False),
-        (DeploymentStatus.HEALTH_CHECKING, False),
-    ],
-)
+@pytest.mark.parametrize("phase", [DeploymentStatus.PENDING, *PHASES])
 async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
     phase: DeploymentStatus,
-    kept: bool,
 ) -> None:
     docker = FakeDockerService()
     pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
@@ -785,14 +1061,15 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
         committed_session_factory, committed_application.id
     )
     await pipeline.execute(finished_id)
-    # The application's container, which goes only with a deployment that reached
-    # the deploying phase
     running = dict(docker.containers)
     unfinished_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
     if phase is not DeploymentStatus.PENDING:
         await advance(committed_session_factory, unfinished_id, phase)
+    if phase in (DeploymentStatus.DEPLOYING, DeploymentStatus.HEALTH_CHECKING):
+        # The new version the unfinished deployment started
+        await start(docker, committed_application.id, ContainerRole.NEXT)
 
     assert await pipeline.finish_interrupted_deployments() == 1
 
@@ -803,15 +1080,53 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     finished = await read_deployment(committed_session_factory, finished_id)
     assert finished.status == DeploymentStatus.SUCCESS
     assert finished.error_message is None
-    assert docker.containers == (running if kept else {})
+    assert docker.containers == running
     application = await read_application(
         committed_session_factory, committed_application.id
     )
-    assert (application.status, application.container_id, application.image_tag) == (
-        (AppStatus.RUNNING, finished.container_id, finished.image_tag)
-        if kept
-        else (AppStatus.FAILED, None, None)
+    assert application.status == AppStatus.RUNNING
+    assert application.container_id == finished.container_id
+    assert application.image_tag == finished.image_tag
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        pytest.param(ContainerRole.NEXT, id="between-the-renames"),
+        pytest.param(ContainerRole.CURRENT, id="after-the-renames"),
+    ],
+)
+async def test_the_startup_cleanup_gives_the_name_back_after_a_switch_cut_short(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+    left: ContainerRole,
+) -> None:
+    docker = FakeDockerService()
+    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
     )
+    running = dict(docker.containers)
+    unfinished_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+    await advance(
+        committed_session_factory, unfinished_id, DeploymentStatus.HEALTH_CHECKING
+    )
+    # The running version stepped aside, and the new one, under the name `left`,
+    # had yet to take the name or to have its success recorded
+    await docker._rename(
+        container_name(committed_application.id),
+        container_name(committed_application.id, ContainerRole.PREVIOUS),
+    )
+    await start(docker, committed_application.id, left)
+
+    assert await pipeline.finish_interrupted_deployments() == 1
+
+    unfinished = await read_deployment(committed_session_factory, unfinished_id)
+    assert unfinished.status == DeploymentStatus.FAILED
+    assert unfinished.error_message == INTERRUPTED
+    assert docker.containers == running
 
 
 async def test_a_deployment_left_unfinished_after_its_cancel_is_recorded_cancelled(

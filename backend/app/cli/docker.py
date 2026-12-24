@@ -15,7 +15,7 @@ from app.services.docker import (
     ResourceLimits,
 )
 from app.utils.cli.commands import async_command
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 from app.utils.docker.names import image_tag as tag_for
 
 app = typer.Typer(help="Run the Docker service's operations.", no_args_is_help=True)
@@ -158,6 +158,14 @@ async def run(
         float,
         typer.Option(min=0.01, help="How many of the host's CPUs it may use."),
     ] = settings.DOCKER_CPU_LIMIT,
+    next_version: Annotated[
+        bool,
+        typer.Option(
+            "--next",
+            help="Start it as the application's next version, beside the "
+            "container that serves.",
+        ),
+    ] = False,
 ) -> None:
     """Start an application's container as the platform does: on the deployed
     applications' network, with no port published on the host."""
@@ -169,6 +177,7 @@ async def run(
             raise typer.Exit(1)
         variables[name] = value
 
+    role = ContainerRole.NEXT if next_version else ContainerRole.CURRENT
     try:
         async with docker_client() as client:
             service = DockerService(client)
@@ -177,6 +186,7 @@ async def run(
                 image,
                 variables,
                 ResourceLimits(memory_mb=memory, cpus=cpus),
+                role,
             )
     except DockerError as error:
         typer.secho(str(error), fg=typer.colors.RED, err=True)
@@ -268,19 +278,51 @@ async def probe(
         float,
         typer.Option(min=0, help="Give up after this many seconds."),
     ] = settings.DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS,
+    next_version: Annotated[
+        bool,
+        typer.Option(
+            "--next",
+            help="Probe the application's next version instead of the container "
+            "that serves.",
+        ),
+    ] = False,
 ) -> None:
     """Wait until an application's container accepts connections on a port,
     reaching it by name on the deployed applications' network."""
+    role = ContainerRole.NEXT if next_version else ContainerRole.CURRENT
     try:
         async with docker_client() as client:
             await DockerService(
                 client, health_check_timeout=timeout
-            ).wait_until_serving(application_id, port)
+            ).wait_until_serving(application_id, port, role)
     except DockerError as error:
         typer.secho(str(error), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from error
 
-    typer.echo(f"{container_name(application_id)} accepts connections on port {port}")
+    name = container_name(application_id, role)
+    typer.echo(f"{name} accepts connections on port {port}")
+
+
+@app.command()
+@async_command
+async def switch(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+) -> None:
+    """Hand an application's name to its next version: the container that serves
+    steps aside as the previous version and runs on, and the next version takes
+    the name."""
+    try:
+        async with docker_client() as client:
+            stepped_aside = await DockerService(client).switch_to_next(application_id)
+    except DockerError as error:
+        typer.secho(str(error), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from error
+
+    name = container_name(application_id)
+    next_version = container_name(application_id, ContainerRole.NEXT)
+    previous = container_name(application_id, ContainerRole.PREVIOUS)
+    typer.echo(f"Serving     {name}, formerly {next_version}")
+    typer.echo(f"Previous    {previous if stepped_aside else 'none'}")
 
 
 @app.command()

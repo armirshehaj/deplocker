@@ -1,14 +1,15 @@
-"""Stand-ins for the Git and Docker services, for tests of the deployment pipeline
-that need neither a repository nor a Docker daemon. A `Gate` holds them at the
-start of a phase, so a test can look at the deployment or cancel it meanwhile,
-and `fail_at` has them fail in a phase with the error the real service raises
-there."""
+"""Stand-ins for the Git and Docker services, which let tests of the deployment
+pipeline and of the `deplocker` commands run without a repository or a Docker
+daemon. A `Gate` holds them at the start of a phase, so a test can look at the
+deployment or cancel it meanwhile, and `fail_at` has them fail in a phase with
+the error the real service raises there."""
 
 import asyncio
 import secrets
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 
 from app.schemas.deployments import DeploymentStatus
@@ -17,13 +18,14 @@ from app.services.docker import (
     Container,
     ContainerNameTakenError,
     ContainerNotServingError,
+    DaemonError,
     DockerService,
     Image,
     ImageNotFoundError,
     ResourceLimits,
 )
 from app.services.git import BranchNotFoundError, Commit, GitService
-from app.utils.docker.names import container_name
+from app.utils.docker.names import ContainerRole, container_name
 
 # The lines every fake build writes
 BUILD_OUTPUT = ["#1 [internal] load build definition from Dockerfile", "#2 DONE 0.1s"]
@@ -39,8 +41,8 @@ COMMIT = Commit(
 class Gate:
     """Holds the fake services the first time they reach the start of `phase`,
     if any, until the test opens it: `reached` is set once a service gets there,
-    which then waits for `opened`. A cleanup that enters the phase again, by
-    removing the container, passes."""
+    which then waits for `opened`. The fakes reach the deploying phase as they
+    start the new version, after the phase's restore."""
 
     phase: DeploymentStatus | None = None
     reached: asyncio.Event = field(default_factory=asyncio.Event)
@@ -90,7 +92,10 @@ class FakeContainer:
 class FakeDockerService(DockerService):
     """Builds and runs nothing: records the images it builds, each build writing
     `BUILD_OUTPUT`, the containers it runs by name, each of which serves at once,
-    and the ports it probes them on. It reaches no daemon."""
+    and the ports it probes them on. It reaches no daemon: it finds, renames and
+    removes containers in its records, so the real switch and restore run on
+    them. `history` lists what it does to them, in order: each run, probe,
+    rename and removal, with the containers' names."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -100,6 +105,7 @@ class FakeDockerService(DockerService):
         self.images: list[str] = []
         self.containers: dict[str, FakeContainer] = {}
         self.probed_ports: list[int] = []
+        self.history: list[tuple[str, ...]] = []
 
     async def build_image(
         self,
@@ -117,20 +123,18 @@ class FakeDockerService(DockerService):
         self.images.append(tag)
         return Image(tag=tag, id=f"sha256:{secrets.token_hex(32)}")
 
-    async def remove_container(self, application_id: uuid.UUID) -> bool:
-        await self.gate.enter(DeploymentStatus.DEPLOYING)
-        return self.containers.pop(container_name(application_id), None) is not None
-
     async def run_container(
         self,
         application_id: uuid.UUID,
         image: str,
         environment: Mapping[str, str],
         limits: ResourceLimits,
+        role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
+        await self.gate.enter(DeploymentStatus.DEPLOYING)
         if self.fail_at is DeploymentStatus.DEPLOYING:
             raise ImageNotFoundError(f"Image {image} does not exist")
-        name = container_name(application_id)
+        name = container_name(application_id, role)
         if name in self.containers:
             raise ContainerNameTakenError(f"Container {name} already exists")
         container = FakeContainer(
@@ -140,12 +144,19 @@ class FakeDockerService(DockerService):
             limits=limits,
         )
         self.containers[name] = container
+        self.history.append(("run", name))
         return Container(id=container.id, name=name)
 
-    async def wait_until_serving(self, application_id: uuid.UUID, port: int) -> None:
+    async def wait_until_serving(
+        self,
+        application_id: uuid.UUID,
+        port: int,
+        role: ContainerRole = ContainerRole.CURRENT,
+    ) -> None:
         await self.gate.enter(DeploymentStatus.HEALTH_CHECKING)
         self.probed_ports.append(port)
-        name = container_name(application_id)
+        name = container_name(application_id, role)
+        self.history.append(("probe", name))
         if self.fail_at is DeploymentStatus.HEALTH_CHECKING:
             raise ContainerNotServingError(
                 f"Container {name} exited with code 1 before accepting connections "
@@ -153,3 +164,24 @@ class FakeDockerService(DockerService):
             )
         if name not in self.containers:
             raise ContainerNotServingError(f"Container {name} does not exist")
+
+    async def _container_id(self, name: str) -> str | None:
+        container = self.containers.get(name)
+        return None if container is None else container.id
+
+    async def _rename(self, name: str, new_name: str) -> None:
+        if name not in self.containers:
+            raise DaemonError(HTTPStatus.NOT_FOUND, f"No such container: {name}")
+        if new_name in self.containers:
+            raise DaemonError(
+                HTTPStatus.CONFLICT,
+                f'Conflict. The container name "/{new_name}" is already in use',
+            )
+        self.containers[new_name] = self.containers.pop(name)
+        self.history.append(("rename", name, new_name))
+
+    async def _remove(self, name: str) -> bool:
+        if self.containers.pop(name, None) is None:
+            return False
+        self.history.append(("remove", name))
+        return True
