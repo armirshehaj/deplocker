@@ -42,15 +42,21 @@ it starts, so you can follow it as it goes:
 2. **Building** builds an image from that commit with BuildKit, and writes the
    build's output to the deployment's log line by line as it arrives, up to
    10 MiB.
-3. **Deploying** stops and removes the application's container, then starts
-   one from the new image, with the application's environment variables and
-   its memory and CPU limits.
-4. **Health checking** waits until the new container accepts connections on
-   the application's port.
+3. **Deploying** starts the new version beside the one that serves, as a
+   container named `deplocker-app-<application-id>-next`, from the new image,
+   with the application's environment variables and its memory and CPU limits.
+4. **Health checking** waits until the new version accepts connections on the
+   application's port, reaching it by its `-next` name.
 
-The deployment then records `success`, and the application records the
-container it now runs. That container publishes no port on the host. It joins
-the `deplocker-net` network, where the API and the other deployed applications
+Once the new version accepts connections, the switch hands it the application's
+name in two renames: the version that serves steps aside as
+`deplocker-app-<application-id>-previous`, then the new version becomes
+`deplocker-app-<application-id>`. The deployment records `success`, and in the
+same database transaction the application records the container it now runs.
+Last, the previous version is stopped and removed.
+
+An application's container publishes no port on the host. It joins the
+`deplocker-net` network, where the API and the other deployed applications
 reach it by its name, `deplocker-app-<application-id>`; every deployed
 application shares that network, whichever organization owns it. An
 application has one deployment in progress at a time, and a request for another
@@ -64,20 +70,35 @@ says when the log is `complete`.
 
 When a phase fails, the deployment records `failed`, with the reason in its
 `error_message`: the error of the Git or Docker step, such as a branch that
-does not exist or a container that exited. A failed build's own diagnosis is in
-the log. The deployment then removes its workspace, where the repository was
-cloned, and the container it started; the image it built stays on the server.
-A failure before the deploying phase leaves the running container as it was. A
-later one leaves the application `failed`, with no container, since its
-previous container is already gone.
+does not exist or a new version that exited. A failed build's own diagnosis is
+in the log. The deployment then removes its workspace, where the repository was
+cloned, and the new version it started; the image it built stays on the server.
+The application's record stays as it was, and the version it names keeps
+serving, so an application whose first deployment fails stays `created`. Should
+the switch itself fail, or the success fail to be recorded after it, the
+version that served takes its name back. Two things can leave a redeploy's
+containers under the wrong names instead: a crash in the middle of its switch,
+and a Docker daemon that stops answering before the name is given back. The
+next deployment then gives the name back to the version the application's
+record names and removes the others, and after a crash, so does the API as it
+starts.
 
 `POST /deployments/{id}/cancel` stops a deployment within about a second. It
-cleans up as a failure does, with the same effect on the running container,
-then records `cancelled`. If the API itself stops while a deployment runs, the
-deployment records `failed`, as interrupted, and cleans up the same way.
+cleans up as a failure does, then records `cancelled`. If the API itself stops
+while a deployment runs, the deployment records `failed`, as interrupted, and
+cleans up the same way. The switch, though, runs to its end. A cancel requested
+during it waits for it, and is refused once the success is recorded; an API
+that stops during it lets the switch and the recording of the success finish
+first.
 
-Every redeploy takes the application down, from the old container's stop until
-the new one serves. Redeploying without that gap is planned.
+The application answers throughout a redeploy. The version that serves keeps
+its name until the new one accepts connections, and Docker's DNS on
+`deplocker-net` follows the renames, so the next lookup of the name finds the
+new version. Connections already open to the previous version stay with it
+until it is stopped, once the success is recorded. One limit is accepted by
+design: between the two renames, one call to the Docker daemon apart, a lookup
+of the name finds nothing, so a client that looks it up at that moment fails to
+connect and has to try again.
 
 From the terminal, `deplocker deployments run` deploys an application through
 the same pipeline and shows it as a client polling the deployment sees it: each
@@ -109,9 +130,13 @@ Took        3.5s
 ```
 
 `deplocker deployments show`, `logs` and `cancel` read a deployment's record,
-read its log and cancel it, given its id. When the API starts, it fails every
-deployment it finds unfinished, so restarting it, as the development stack does
-whenever a backend file changes, fails a deployment the command is running.
+read its log and cancel it, given its id. `deplocker deployments restore`,
+given an application's id, brings its containers back to the one its record
+names, as each deployment does before it starts the new version; it refuses
+while a deployment of the application is in progress. When the API starts, it
+fails every deployment it finds unfinished, so restarting it, as the
+development stack does whenever a backend file changes, fails a deployment the
+command is running.
 
 ---
 
