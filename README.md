@@ -79,6 +79,9 @@ at once with its record, and `GET /deployments/{id}` shows how far it has come.
 says when the log is `complete`. To watch a build as it runs, open a WebSocket
 at `/deployments/{id}/logs/live`, which takes the same offset: it sends the
 lines so far, then each new one, and closes when the deployment has finished.
+`GET /applications/{id}/stats` returns what a running application uses: how many
+CPUs, how much memory, and how much it has received and sent since its container
+started.
 
 When a phase fails, the deployment records `failed`, with the reason in its
 `error_message`: the error of the Git, Docker or Caddy step, such as a branch

@@ -28,6 +28,7 @@ from app.services.docker import (
 )
 from app.services.git import BranchNotFoundError, Commit, GitService
 from app.utils.docker.names import ContainerRole, container_name
+from app.utils.docker.stats import ContainerStats
 
 # The lines every fake build writes
 BUILD_OUTPUT = ["#1 [internal] load build definition from Dockerfile", "#2 DONE 0.1s"]
@@ -36,6 +37,15 @@ BUILD_OUTPUT = ["#1 [internal] load build definition from Dockerfile", "#2 DONE 
 COMMIT = Commit(
     hash="9c1e4b7a2f8d3e6c5b0a9f8e7d6c5b4a3f2e1d0c",
     subject="Serve the shop over HTTPS",
+)
+
+
+# What every fake container uses
+STATS = ContainerStats(
+    cpus_used=0.125,
+    memory_used_mb=48.5,
+    network_received_mb=1.25,
+    network_sent_mb=0.75,
 )
 
 
@@ -98,7 +108,8 @@ class FakeDockerService(DockerService):
     removes containers in its records, so the real switch and restore run on
     them. `history` lists what it does to them, in order: each run, probe,
     rename and removal, with the containers' names. While `unreachable`, it
-    reports no daemon version, as when the daemon does not run."""
+    reports neither a daemon version nor statistics, as when the daemon does not
+    run."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -115,6 +126,13 @@ class FakeDockerService(DockerService):
         if self.unreachable:
             raise DockerUnavailableError("Connection refused")
         return "29.10.0"
+
+    async def container_stats(self, application_id: uuid.UUID) -> ContainerStats | None:
+        if self.unreachable:
+            raise DockerUnavailableError("Connection refused")
+        if container_name(application_id) not in self.containers:
+            return None
+        return STATS
 
     async def build_image(
         self,
