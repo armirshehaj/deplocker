@@ -14,7 +14,13 @@
 
 {$SITE_ADDRESS} {
 	handle_path /api/* {
-		reverse_proxy api:8080
+		reverse_proxy api:8080 {
+			# Caddy reloads its configuration whenever a deployment changes a
+			# route, and would close every open WebSocket as it does. They
+			# stay open for this long, more than any deployment lasts, so
+			# live logs run to their end
+			stream_close_delay 1h
+		}
 	}
 	handle {
 		encode zstd gzip

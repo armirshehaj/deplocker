@@ -186,6 +186,21 @@ async def committed_application(
         return application
 
 
+@pytest.fixture()
+async def committed_deployment_id(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> uuid.UUID:
+    """A pending deployment of `committed_application`, committed so that
+    separate sessions can each read it."""
+    async with committed_session_factory() as session:
+        deployment = DeploymentModel(application_id=committed_application.id)
+        session.add(deployment)
+        await session.commit()
+
+        return deployment.id
+
+
 @pytest.fixture
 def command_database(monkeypatch: pytest.MonkeyPatch) -> None:
     """Points the commands at the test database, through an engine of their own:
