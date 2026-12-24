@@ -7,6 +7,16 @@ from app.cli import app
 from app.core.conf import settings
 
 
+def test_add_with_a_malformed_domain() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["caddy", "add", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "*", "-p", "3000"],
+    )
+
+    assert result.exit_code == 1
+    assert "full hostname" in result.stderr
+
+
 @pytest.mark.parametrize(
     "command",
     [

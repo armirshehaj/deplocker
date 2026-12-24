@@ -4,6 +4,7 @@ from enum import Enum
 
 from pydantic import BaseModel, NonNegativeInt, field_validator
 
+from app.utils.domains.hostnames import Hostname
 from app.utils.git.urls import RepositoryUrl
 from app.utils.text.slug_generator import SluggableName
 
@@ -26,7 +27,7 @@ class ApplicationBase(BaseModel):
     dockerfile_path: str = "./Dockerfile"
     port: NonNegativeInt = 8000
     env_vars: dict[str, str]
-    domain: str
+    domain: Hostname
     desired_replicas: int = 1
 
 
@@ -42,7 +43,7 @@ class ApplicationUpdate(BaseModel):
     dockerfile_path: str | None = None
     port: int | None = None
     env_vars: dict[str, str] | None = None
-    domain: str | None = None
+    domain: Hostname | None = None
     desired_replicas: int | None = None
 
     @field_validator("env_vars")
@@ -60,6 +61,8 @@ class ApplicationUpdate(BaseModel):
 class ApplicationResponse(ApplicationCreate):
     id: uuid.UUID
     slug: str
+    # Validated when written, not when read
+    domain: str
     # Read-only: the platform sets them, so a tenant cannot raise its own
     memory_limit_mb: int
     cpu_limit: float

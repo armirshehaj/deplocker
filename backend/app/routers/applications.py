@@ -62,7 +62,9 @@ async def create_application(
 
     db_session.add(new_application)
     await commit_unless_name_taken(
-        db_session, f"The name '{payload.name}' is already taken in this project!"
+        db_session,
+        f"The name '{payload.name}' is already taken in this project!",
+        f"The domain '{payload.domain}' is already taken by another application!",
     )
     await db_session.refresh(new_application)
 
@@ -122,7 +124,9 @@ async def update_application(
         app_record.slug = generate_slug(payload.name)
 
     await commit_unless_name_taken(
-        db_session, f"The name '{payload.name}' is already taken in this project!"
+        db_session,
+        f"The name '{payload.name}' is already taken in this project!",
+        f"The domain '{payload.domain}' is already taken by another application!",
     )
     await db_session.refresh(app_record)
 

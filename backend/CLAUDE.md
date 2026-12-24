@@ -70,6 +70,7 @@ Both OAuth2 logins send the provider a random `state` and keep a copy in an `oau
 - Slugs are auto-generated via `generate_slug()` (`app/utils/text/slug_generator.py`) when creating Projects, Applications, and Organizations.
 - Names and slugs are unique within their parent: a project's per organization, an application's per project. An organization's name is a free display label and its slug a global handle (the default organization's gets a numeric suffix on collision). Request schemas type names as `SluggableName`, so a name `generate_slug()` rejects is a 422.
 - Routes that write a name commit through `commit_unless_name_taken` (`app/utils/naming/conflicts.py`), which turns a violation of one of those constraints into a 409 — the constraint decides, not a lookup beforehand, so concurrent requests can't race past it. A new name or slug constraint must be added to its `NAME_CONSTRAINTS`, or its violations surface as 500s. `violated_constraint` (`app/utils/database/constraints.py`) names the constraint or unique index a write violated.
+- An application's domain is unique across all applications. The routes that write one give `commit_unless_name_taken` a second message, which answers a taken domain with a 409 too. Request schemas type it as `Hostname` (`app/utils/domains/hostnames.py`), which lowercases it, so two spellings of one domain conflict, and answers 422 for anything but a full hostname: a wildcard, an IP address, a port or a URL.
 
 ### Domain model
 

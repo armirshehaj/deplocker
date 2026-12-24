@@ -7,6 +7,7 @@ from app.core.caddy import caddy_client
 from app.services.caddy import CaddyError, CaddyService, Route
 from app.utils.cli.commands import async_command
 from app.utils.docker.names import container_name
+from app.utils.domains.hostnames import ensure_hostname
 
 app = typer.Typer(help="Run the Caddy service's operations.", no_args_is_help=True)
 
@@ -30,9 +31,10 @@ async def add(
     """Route a domain to an application's container, in place of the route the
     application had."""
     try:
+        domain = ensure_hostname(domain)
         async with caddy_client() as client:
             await CaddyService(client).add_route(Route(application_id, domain, port))
-    except CaddyError as error:
+    except (ValueError, CaddyError) as error:
         typer.secho(str(error), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from error
 

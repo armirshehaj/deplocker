@@ -205,7 +205,8 @@ cancelled.
 
 An application belongs to one project. Its `name` and `slug` are unique within
 that project. `domain` is unique across all applications, because the domain
-alone identifies which application a request is for.
+alone identifies which application a request is for. It is a full hostname, held
+in lowercase.
 
 Its configuration says where the code lives and how to run it:
 

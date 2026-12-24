@@ -17,8 +17,15 @@ NAME_CONSTRAINTS = frozenset(
 )
 
 
-async def commit_unless_name_taken(db_session: AsyncSession, detail: str) -> None:
-    """Commit, answering 409 with `detail` if a name or slug is already taken.
+# Keeps a domain unique across all applications
+DOMAIN_CONSTRAINT = "ix_applications_domain"
+
+
+async def commit_unless_name_taken(
+    db_session: AsyncSession, detail: str, domain_detail: str | None = None
+) -> None:
+    """Commit, answering 409 with `detail` if a name or slug is already taken,
+    or with `domain_detail` if an application's domain is.
 
     The constraint decides rather than a lookup beforehand, so a concurrent
     request taking the same name in between still gets a 409, not a 500.
@@ -26,7 +33,10 @@ async def commit_unless_name_taken(db_session: AsyncSession, detail: str) -> Non
     try:
         await db_session.commit()
     except IntegrityError as exc:
-        if violated_constraint(exc) not in NAME_CONSTRAINTS:
+        constraint = violated_constraint(exc)
+        if constraint == DOMAIN_CONSTRAINT and domain_detail is not None:
+            detail = domain_detail
+        elif constraint not in NAME_CONSTRAINTS:
             raise
 
         await db_session.rollback()
