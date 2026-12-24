@@ -147,6 +147,12 @@ describe("LoginResponse", () => {
     ).resolves.toMatchObject(validResponse);
   });
 
+  it.each(["owner", "admin", "user"])("passes for the role %s", (role) => {
+    expect(LoginResponse.safeParse({ ...validResponse, role }).success).toBe(
+      true,
+    );
+  });
+
   it("fails when user_id is missing", async () => {
     const { user_id: _, ...rest } = validResponse;
     await expect(LoginResponse.parseAsync(rest)).rejects.toThrow();

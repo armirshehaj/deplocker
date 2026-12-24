@@ -13,17 +13,13 @@ import { Button } from "../shadcn/button";
 import GoogleIcon from "@/lib/icons/GoogleIcon";
 import GithubIcon from "@/lib/icons/GithubIcon";
 import { FingerprintIcon } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import useCheckAuthSession from "@/lib/hooks/auth-session";
 import { submitDeplockerLogin, submitPasskeyLogin } from "@/lib/utils/auth";
 
 export default function Login() {
   const navigate = useNavigate();
   const isSessionActive = useCheckAuthSession();
-
-  if (isSessionActive) {
-    navigate("/dashboard/projects");
-  }
   const form = useForm<z.infer<typeof LoginRequest>>({
     resolver: zodResolver(LoginRequest),
     defaultValues: {
@@ -41,6 +37,10 @@ export default function Login() {
     window.location.replace(`${API_URL}/auth/github/login`);
   };
   const onPasskeyAuthSubmit = async () => submitPasskeyLogin(navigate);
+
+  if (isSessionActive) {
+    return <Navigate to="/dashboard/projects" replace />;
+  }
 
   return (
     <div className="flex flex-col h-screen items-center gap-12">

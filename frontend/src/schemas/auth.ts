@@ -64,7 +64,7 @@ export const LoginRequest = z.object({
 export const LoginResponse = z.object({
   user_id: z.number().int(),
   email: z.email(),
-  role: z.enum(["admin", "user"]),
+  role: z.enum(["owner", "admin", "user"]),
   created_at: z.string().min(1),
 });
 

@@ -28,7 +28,9 @@ export default function useCheckAuthSession() {
       if (error) {
         setIsSessionActive(false);
         clearLocalStorage();
-        navigate("/login");
+        // Replaces the page, which the Back button would otherwise return to only
+        // to be sent here again
+        navigate("/login", { replace: true });
       }
     };
 
