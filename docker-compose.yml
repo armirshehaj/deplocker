@@ -30,6 +30,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Each deployment's build output, kept when api is recreated
       - deployment_logs:/var/lib/deplocker/deployment-logs
+      # The socket of Caddy's admin API
+      - caddy_admin:/run/caddy-admin
     networks:
       - default
       - deplocker-net
@@ -119,6 +121,12 @@ services:
       - "8082:8082"
     volumes:
       - ./caddy:/etc/caddy:ro
+      # Holds the admin API's socket, shared with api alone
+      - caddy_admin:/run/caddy-admin
+    networks:
+      - default
+      # Where Caddy reaches the deployed applications by container name
+      - deplocker-net
 
 networks:
   # The network the deployed applications join. Its fixed name, without the
@@ -130,3 +138,4 @@ volumes:
   pgdata:
   redis_data:
   deployment_logs:
+  caddy_admin:

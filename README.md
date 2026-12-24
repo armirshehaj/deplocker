@@ -163,6 +163,7 @@ flowchart LR
     api --> postgres
     api --> redis
     api -->|builds and runs applications| daemon
+    api -.->|admin API, over a socket| caddy
 ```
 
 | Service | Role | Host port |
@@ -211,6 +212,12 @@ The two usual alternatives fall short on the second point:
 - **nginx** takes changes only by rewriting its files and reloading; an API
   that changes upstreams at runtime is a feature of the commercial NGINX Plus.
   Its certificates come from a separate tool or module, set up alongside it.
+
+Whoever reaches the admin API can rewrite every route, so it listens on no
+network at all. It answers on a Unix socket, a file on a volume that only the
+`caddy` and `api` containers mount. Caddy shares `deplocker-net` with the
+deployed applications, which lets it reach each one by its container name, and
+leaves them no way to its admin API.
 
 ### Why the Docker socket
 
