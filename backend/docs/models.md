@@ -238,9 +238,9 @@ application's name. A deployment that fails, is cancelled or is interrupted
 leaves the application as it was: the container the record names keeps
 serving, and an application whose first deployment fails stays `created`.
 
-Deleting an application deletes its deployments. An application with a
-deployment in progress is not deleted until that deployment finishes or is
-cancelled.
+Deleting an application deletes its deployments, and its domain no longer leads
+to it. An application with a deployment in progress is not deleted until that
+deployment finishes or is cancelled.
 
 ### `deployments`
 

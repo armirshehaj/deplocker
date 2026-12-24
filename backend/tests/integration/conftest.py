@@ -41,6 +41,8 @@ from app.services.docker import DockerService
 from app.utils.auth.deplocker_auth import generate_jwt
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.docker.names import ContainerRole, container_name
+from app.utils.routing.caddy import get_caddy_service
+from tests.deployment_fakes import FakeCaddyService
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -372,6 +374,15 @@ def deployment_runner() -> Generator[MagicMock, None, None]:
     app.dependency_overrides[get_deployment_runner] = lambda: runner
     yield runner
     app.dependency_overrides.pop(get_deployment_runner, None)
+
+
+@pytest.fixture(autouse=True)
+def fake_caddy() -> Generator[FakeCaddyService, None, None]:
+    """Stands in for the API's Caddy service, which its lifespan creates."""
+    caddy = FakeCaddyService()
+    app.dependency_overrides[get_caddy_service] = lambda: caddy
+    yield caddy
+    app.dependency_overrides.pop(get_caddy_service, None)
 
 
 @pytest.fixture()

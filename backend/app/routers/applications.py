@@ -14,6 +14,7 @@ from app.schemas.applications import (
 )
 from app.schemas.deployments import DeploymentResponse
 from app.schemas.organizations import OrganizationRole
+from app.services.caddy import CaddyService
 from app.services.deployment import DeploymentInProgressError, DeploymentService
 from app.services.deployment_runner import DeploymentRunner
 from app.utils.auth.shared import get_current_session
@@ -27,6 +28,7 @@ from app.utils.organizations.membership import (
     select_member_applications,
 )
 from app.utils.organizations.roles import require_role
+from app.utils.routing.caddy import get_caddy_service, remove_routes
 from app.utils.text.slug_generator import generate_slug
 
 router = APIRouter()
@@ -170,6 +172,7 @@ async def delete_application(
         require_role(get_member_application, OrganizationRole.OWNER)
     ),
     db_session: AsyncSession = Depends(get_db_session),
+    caddy: CaddyService = Depends(get_caddy_service),
 ) -> None:
     if await deployment_in_progress(db_session, ApplicationModel.id == app_record.id):
         raise HTTPException(
@@ -183,3 +186,4 @@ async def delete_application(
     await db_session.delete(app_record)
     await db_session.commit()
     remove_logs(log_uris)
+    await remove_routes(caddy, [app_record.id])

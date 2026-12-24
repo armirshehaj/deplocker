@@ -12,11 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.main import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
+from app.services.caddy import CaddyService
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
 from app.utils.deployments.runner import get_deployment_runner
+from app.utils.routing.caddy import get_caddy_service
 from tests.deployment_fakes import FakeCaddyService, FakeDockerService, FakeGitService
 
 pytestmark = pytest.mark.anyio
@@ -128,7 +130,9 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
     )
 
     async with asyncio.timeout(5), app.router.lifespan_context(app) as state:
-        runner = get_deployment_runner(Request({"type": "http", "state": state}))
+        request = Request({"type": "http", "state": state})
+        assert isinstance(get_caddy_service(request), CaddyService)
+        runner = get_deployment_runner(request)
         runner.start(uuid.uuid4())
         await started.wait()
 
