@@ -2,7 +2,7 @@ import uuid
 
 import anyio
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from typer.testing import CliRunner, Result
 
 from app.cli import app
@@ -11,7 +11,6 @@ from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus
 from app.services.docker import ResourceLimits
 from app.utils.docker.names import ContainerRole, container_name, image_tag
-from tests.database import TEST_DB_URL
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
     COMMIT,
@@ -20,19 +19,7 @@ from tests.deployment_fakes import (
     FakeGitService,
 )
 
-pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture(autouse=True)
-def command_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Points the commands at the test database, through an engine of their own:
-    its connections belong to the event loop of the command that opens them."""
-    engine = create_async_engine(TEST_DB_URL)
-    monkeypatch.setattr("app.utils.cli.database.async_engine", engine)
-    monkeypatch.setattr(
-        "app.utils.cli.database.async_session",
-        async_sessionmaker(engine, autoflush=False, expire_on_commit=False),
-    )
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("command_database")]
 
 
 def use_fakes(

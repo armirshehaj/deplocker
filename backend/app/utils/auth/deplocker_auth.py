@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import jwt
@@ -26,7 +26,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def generate_jwt(
     sub: str, expire_minutes: int = settings.ACCESS_TOKEN_EXPIRES_MINUTES
 ) -> str:
-    token_data = {"sub": sub, "exp": datetime.now() + timedelta(minutes=expire_minutes)}
+    token_data = {
+        "sub": sub,
+        "exp": datetime.now(UTC) + timedelta(minutes=expire_minutes),
+    }
     token = jwt.encode(
         payload=token_data, key=settings.SECRET_KEY, algorithm=settings.ALGORITHM
     )

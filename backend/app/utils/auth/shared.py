@@ -193,8 +193,11 @@ async def get_or_create_oauth_user(
     )
     if db_user:
         if not db_user.is_active:
-            # The provider verified the address, which confirms the account
+            # The provider verified the address, which confirms the account. Its
+            # password may be that of someone who signed up with another
+            # person's address, so a random one replaces it.
             db_user.is_active = True
+            db_user.password = get_password_hash(uuid.uuid4().hex)
             await db_session.commit()
         return db_user
 

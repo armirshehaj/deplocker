@@ -45,6 +45,30 @@ describe("RegisterRequest", () => {
     ).rejects.toThrow();
   });
 
+  it.each([
+    ["username", "a"],
+    ["username", "a".repeat(65)],
+    ["username", "john@example.com"],
+    ["full_name", "a".repeat(256)],
+    ["password", "short12"],
+    ["password", "a".repeat(129)],
+  ])("fails when %s is %s", (field, value) => {
+    const payload = { ...validPayload, [field]: value };
+    // Matches the password, so only the field's own rule can fail
+    payload.confirm_password = payload.password;
+
+    expect(RegisterRequest.safeParse(payload).error?.issues[0].path).toEqual([
+      field,
+    ]);
+  });
+
+  it.each(["username", "password"])("fails when %s is missing", (field) => {
+    expect(
+      RegisterRequest.safeParse({ ...validPayload, [field]: undefined })
+        .success,
+    ).toBe(false);
+  });
+
   it("fails when passwords do not match", async () => {
     await expect(
       RegisterRequest.parseAsync({
@@ -121,6 +145,12 @@ describe("LoginResponse", () => {
     await expect(
       LoginResponse.parseAsync(validResponse),
     ).resolves.toMatchObject(validResponse);
+  });
+
+  it.each(["owner", "admin", "user"])("passes for the role %s", (role) => {
+    expect(LoginResponse.safeParse({ ...validResponse, role }).success).toBe(
+      true,
+    );
   });
 
   it("fails when user_id is missing", async () => {

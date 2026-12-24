@@ -17,7 +17,7 @@ import pytest
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.cache import redis
 from app.core.caddy import caddy_client
@@ -42,6 +42,7 @@ from app.utils.auth.deplocker_auth import generate_jwt
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.docker.names import ContainerRole, container_name
 from app.utils.routing.caddy import get_caddy_service
+from tests.database import TEST_DB_URL
 from tests.deployment_fakes import FakeCaddyService
 
 AUTH_TEST_USER = {
@@ -182,6 +183,18 @@ async def committed_application(
         await session.commit()
 
         return application
+
+
+@pytest.fixture
+def command_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Points the commands at the test database, through an engine of their own:
+    its connections belong to the event loop of the command that opens them."""
+    engine = create_async_engine(TEST_DB_URL)
+    monkeypatch.setattr("app.utils.cli.database.async_engine", engine)
+    monkeypatch.setattr(
+        "app.utils.cli.database.async_session",
+        async_sessionmaker(engine, autoflush=False, expire_on_commit=False),
+    )
 
 
 @pytest.fixture

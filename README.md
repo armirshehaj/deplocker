@@ -363,6 +363,9 @@ Subject     Merge pull request #6 from Spaceghost/patch-1
 Took        1.4s
 ```
 
+`deplocker auth confirmation-link <username-or-email>` prints the link that
+confirms a new account, so you can follow a signup to its end without a mailbox.
+
 When an operation fails, the command prints the reason and exits with status 1.
 `deplocker --help` lists the commands, and `--help` after any of them describes
 its options. On the production server, the same commands run in its `api`
