@@ -1,3 +1,5 @@
+import time
+from collections.abc import Generator
 from datetime import datetime
 from typing import Any
 
@@ -66,7 +68,20 @@ def test_generate_jwt() -> None:
     assert type(decoded.get("exp")) is int
 
 
+@pytest.fixture(params=["UTC", "Europe/Tirane", "America/New_York"])
+def server_timezone(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    """Sets the clock of the test's process to each of several timezones."""
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", request.param)
+        time.tzset()
+        yield
+    time.tzset()
+
+
 @pytest.mark.anyio
+@pytest.mark.usefixtures("server_timezone")
 def test_jwt_expiry() -> None:
     expire_minutes = 15
     before = datetime.now().timestamp()
@@ -91,3 +106,26 @@ def test_malformed_email_on_user_register(
 
     with pytest.raises(ValidationError):
         UserRegister(**payload)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("username", "a"),
+        ("username", "a" * 65),
+        ("username", "someone@example.com"),
+        ("username", "john doe"),
+        ("full_name", ""),
+        ("full_name", "a" * 256),
+        ("password", "short12"),
+        ("password", "a" * 129),
+    ],
+)
+def test_user_register_refuses(
+    test_user_register_payload: dict[str, str], field: str, value: str
+) -> None:
+    with pytest.raises(ValidationError) as error:
+        UserRegister(**{**test_user_register_payload, field: value})
+
+    assert [detail["loc"] for detail in error.value.errors()] == [(field,)]

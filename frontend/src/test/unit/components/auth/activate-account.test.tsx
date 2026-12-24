@@ -3,10 +3,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 const mockSend = vi.hoisted(() => vi.fn());
+const mockRequest = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/http-request", () => ({
   default: class MockHttpRequest {
+    constructor(url: string) {
+      mockRequest(url);
+    }
     send = mockSend;
   },
 }));
@@ -43,6 +47,20 @@ describe("ActivateAccount", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(screen.getByText("Login page")).toBeInTheDocument();
+  });
+
+  it("sends the API an address holding a plus sign unchanged", async () => {
+    mockSend.mockResolvedValue([null, "Activation token has expired."]);
+    renderPage("?email=john%2Bdeplocker%40example.com&token=abc");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resend confirmation email" }),
+    );
+
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+    for (const [url] of mockRequest.mock.calls) {
+      expect(url).toContain("?email=john%2Bdeplocker%40example.com");
+    }
   });
 
   it("offers a new email when the link is invalid or expired", async () => {

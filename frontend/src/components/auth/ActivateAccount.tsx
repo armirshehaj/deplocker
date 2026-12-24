@@ -25,7 +25,7 @@ export function ActivateAccount() {
         return;
       }
 
-      const endpointURL = `${API_URL}/auth/account/confirm?email=${email}&token=${token}`;
+      const endpointURL = `${API_URL}/auth/account/confirm?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
       const request = new HttpRequest(endpointURL);
 
       const [result, error] = await request.send(SuccessReponse);
@@ -44,8 +44,10 @@ export function ActivateAccount() {
   }, []);
 
   const resendConfirmationEmail = async () => {
+    if (!email) return;
+
     setStatus("resending");
-    const endpointURL = `${API_URL}/auth/account/confirm/retry?email=${email}`;
+    const endpointURL = `${API_URL}/auth/account/confirm/retry?email=${encodeURIComponent(email)}`;
     const request = new HttpRequest(endpointURL);
     const [response, error] = await request.send(ResendConfirmationResponse);
 
