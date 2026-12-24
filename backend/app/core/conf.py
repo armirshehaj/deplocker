@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     # before its health check fails
     DOCKER_HEALTH_CHECK_TIMEOUT_SECONDS: float = 60
 
+    # The socket of Caddy's admin API, on the volume docker-compose.yml shares
+    # between the caddy and api containers
+    CADDY_ADMIN_SOCKET: Path = Path("/run/caddy-admin/admin.sock")
+
     # Where each deployment's build output is kept, one file per deployment, on
     # the volume docker-compose.yml mounts there; and how much a file may hold,
     # which guards the server's disk

@@ -1,5 +1,13 @@
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+)
+from http import HTTPStatus
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import aiodocker
@@ -26,8 +34,10 @@ from app.schemas.deployments import DeploymentStatus
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectResponse
 from app.services.deployment_runner import DeploymentRunner
+from app.services.docker import DockerService
 from app.utils.auth.deplocker_auth import generate_jwt
 from app.utils.deployments.runner import get_deployment_runner
+from app.utils.docker.names import ContainerRole, container_name
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -366,3 +376,44 @@ async def docker() -> AsyncGenerator[aiodocker.Docker, None]:
     """A client of the host's Docker daemon, closed after the test."""
     async with docker_client() as client:
         yield client
+
+
+@pytest.fixture
+async def application_id(docker: aiodocker.Docker) -> AsyncIterator[uuid.UUID]:
+    """An application's id, whose containers in every role are removed after the
+    test."""
+    identifier = uuid.uuid4()
+    yield identifier
+    for role in ContainerRole:
+        container = docker.containers.container(container_name(identifier, role))
+        try:
+            await container.delete(force=True)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+
+
+@pytest.fixture
+async def build(
+    docker: aiodocker.Docker, tmp_path: Path
+) -> AsyncIterator[Callable[[str], Awaitable[str]]]:
+    """Builds a Dockerfile, given as text, into an image for the test and returns
+    the image's tag. The images are removed afterwards."""
+    tags: list[str] = []
+
+    async def build_image(dockerfile: str) -> str:
+        context = tmp_path / f"context-{len(tags)}"
+        context.mkdir()
+        (context / "Dockerfile").write_text(dockerfile)
+        tag = f"deplocker-test-{uuid.uuid4().hex[:12]}"
+        await DockerService(docker).build_image(context, context / "Dockerfile", tag)
+        tags.append(tag)
+        return tag
+
+    yield build_image
+    for tag in tags:
+        try:
+            await docker.images.delete(tag, force=True)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise

@@ -1,6 +1,6 @@
 import typer
 
-from app.cli import deployments, docker, git
+from app.cli import caddy, deployments, docker, git
 
 app = typer.Typer(
     help="Run the platform's operations by hand, on real input.",
@@ -8,6 +8,7 @@ app = typer.Typer(
     add_completion=False,
     rich_markup_mode="markdown",
 )
+app.add_typer(caddy.app, name="caddy")
 app.add_typer(deployments.app, name="deployments")
 app.add_typer(docker.app, name="docker")
 app.add_typer(git.app, name="git")
