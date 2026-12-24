@@ -1,3 +1,4 @@
+import logging
 import uuid
 from collections.abc import Sequence
 
@@ -10,6 +11,7 @@ from app.models.deployments import DeploymentModel
 from app.schemas.applications import (
     ApplicationCreate,
     ApplicationResponse,
+    ApplicationStatsResponse,
     ApplicationUpdate,
 )
 from app.schemas.deployments import DeploymentResponse
@@ -17,10 +19,13 @@ from app.schemas.organizations import OrganizationRole
 from app.services.caddy import CaddyService
 from app.services.deployment import DeploymentInProgressError, DeploymentService
 from app.services.deployment_runner import DeploymentRunner
+from app.services.docker import DockerError, DockerService
 from app.utils.auth.shared import get_current_session
 from app.utils.deployments.in_progress import deployment_in_progress
 from app.utils.deployments.logs import deployment_log_uris, remove_logs
 from app.utils.deployments.runner import get_deployment_runner
+from app.utils.docker.service import get_docker_service
+from app.utils.docker.stats import ContainerStats
 from app.utils.naming.conflicts import commit_unless_name_taken
 from app.utils.organizations.membership import (
     get_member_application,
@@ -30,6 +35,8 @@ from app.utils.organizations.membership import (
 from app.utils.organizations.roles import require_role
 from app.utils.routing.caddy import get_caddy_service, remove_routes
 from app.utils.text.slug_generator import generate_slug
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -103,6 +110,38 @@ async def get_application_by_id(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ApplicationModel:
     return await get_member_application(db_session, auth_session["user_id"], id)
+
+
+@router.get(
+    "/{id}/stats",
+    summary="Read the CPU, memory and network a running application uses",
+    response_model=ApplicationStatsResponse,
+)
+async def get_application_stats(
+    id: uuid.UUID,
+    auth_session: dict = Depends(get_current_session),
+    db_session: AsyncSession = Depends(get_db_session),
+    docker: DockerService = Depends(get_docker_service),
+) -> ContainerStats:
+    application = await get_member_application(db_session, auth_session["user_id"], id)
+    # Gives the database connection back while the daemon measures
+    await db_session.commit()
+
+    try:
+        stats = await docker.container_stats(application.id)
+    except DockerError as error:
+        logger.exception("The figures of application %s were not read", application.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The application's figures cannot be read at the moment",
+        ) from error
+    if stats is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The application is not running",
+        )
+
+    return stats
 
 
 @router.patch(

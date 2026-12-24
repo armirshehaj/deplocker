@@ -1,4 +1,5 @@
-from collections.abc import AsyncGenerator
+import logging
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.conf import settings
 from app.core.database import Base, get_db_session
+from app.logging_conf.context import add_context
 from app.main import app
 from tests.database import TEST_DB_URL
 
@@ -83,6 +85,23 @@ def deployment_logs_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     path = tmp_path / "deployment-logs"
     monkeypatch.setattr(settings, "DEPLOYMENT_LOGS_DIR", path)
     return path
+
+
+@pytest.fixture
+def log_records() -> Iterator[list[logging.LogRecord]]:
+    """The lines logged at WARNING and above during the test, with the ids the
+    API's handlers give them."""
+    records: list[logging.LogRecord] = []
+
+    class Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    collector = Collector(logging.WARNING)
+    collector.addFilter(add_context)
+    logging.getLogger().addHandler(collector)
+    yield records
+    logging.getLogger().removeHandler(collector)
 
 
 @pytest.fixture

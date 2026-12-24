@@ -262,6 +262,31 @@ async def status(
 
 @app.command()
 @async_command
+async def stats(
+    application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
+) -> None:
+    """Show the CPU, memory and network an application's container uses, as the
+    API returns them."""
+    try:
+        async with docker_client() as client:
+            used = await DockerService(client).container_stats(application_id)
+    except DockerError as error:
+        typer.secho(str(error), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from error
+
+    name = container_name(application_id)
+    if used is None:
+        typer.secho(f"No running container {name}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    typer.echo(f"Container   {name}")
+    typer.echo(f"CPU         {used.cpus_used:g} CPUs")
+    typer.echo(f"Memory      {used.memory_used_mb:g} MB")
+    typer.echo(f"Received    {used.network_received_mb:g} MB")
+    typer.echo(f"Sent        {used.network_sent_mb:g} MB")
+
+
+@app.command()
+@async_command
 async def probe(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
     port: Annotated[

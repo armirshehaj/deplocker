@@ -73,6 +73,20 @@ FROM busybox:1.36
 CMD ["sleep", "300"]
 """
 
+# A process that holds 10 MB in memory and writes a file of 40 MB, which the
+# kernel caches, then says so and takes all the CPU it is given
+KEEPS_BUSY = """\
+FROM busybox:1.36
+CMD ["sh", "-c", "dd if=/dev/zero of=/dev/shm/held bs=1M count=10; dd if=/dev/zero of=/file bs=1M count=40; echo busy; while :; do :; done"]
+"""
+
+# A web server answering on port 8000 with a page of 2 MB
+SERVES_2_MB = """\
+FROM busybox:1.36
+RUN mkdir /www && head -c 2097152 /dev/zero | tr '\\0' x > /www/index.html
+CMD ["httpd", "-f", "-p", "8000", "-h", "/www"]
+"""
+
 LIMITS = ResourceLimits(memory_mb=64, cpus=0.5)
 
 
@@ -316,6 +330,56 @@ async def test_status_without_a_container(
     assert await DockerService(docker).container_status(
         application_id
     ) == ContainerStatus(ContainerState.MISSING)
+
+
+async def test_stats_of_a_busy_container(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker)
+    await service.run_container(application_id, await build(KEEPS_BUSY), {}, LIMITS)
+    async with asyncio.timeout(30):
+        while (await service.container_logs(application_id, 1)) != ["busy"]:
+            await asyncio.sleep(0.1)
+
+    stats = await service.container_stats(application_id)
+
+    assert stats is not None
+    # All of its limit, half a CPU
+    assert stats.cpus_used == pytest.approx(0.5, abs=0.15)
+    # What it holds, without the cached file, which would make it over 50
+    assert 10 <= stats.memory_used_mb < 30
+
+
+async def test_stats_count_what_a_container_sends(
+    docker: aiodocker.Docker,
+    application_id: uuid.UUID,
+    build: Callable[[str], Awaitable[str]],
+) -> None:
+    service = DockerService(docker)
+    container = await service.run_container(
+        application_id, await build(SERVES_2_MB), {}, LIMITS
+    )
+    await fetch(f"http://{container.name}:8000/")
+
+    stats = await service.container_stats(application_id)
+
+    assert stats is not None
+    assert 2 <= stats.network_sent_mb < 2.5
+    assert 0 < stats.network_received_mb < 0.5
+
+
+async def test_no_stats_without_a_running_container(
+    docker: aiodocker.Docker, application_id: uuid.UUID, web_server: str
+) -> None:
+    service = DockerService(docker, stop_timeout=0)
+    assert await service.container_stats(application_id) is None
+
+    await service.run_container(application_id, web_server, {}, LIMITS)
+    await service.stop_container(application_id)
+
+    assert await service.container_stats(application_id) is None
 
 
 async def test_log_tail(

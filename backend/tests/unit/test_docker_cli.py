@@ -23,6 +23,7 @@ from tests.deployment_fakes import FakeDockerService
         ["remove", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["status", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["logs", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
+        ["stats", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["probe", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "--port", "8000"],
         ["probe", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e", "--port", "8000", "--next"],
         ["switch", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],

@@ -66,6 +66,16 @@ async def test_log_of_foreign_deployment_is_not_found(
 
 
 @pytest.mark.anyio
+async def test_stats_of_foreign_application_are_not_found(
+    authenticated_client: AsyncClient, foreign_application: ApplicationModel
+) -> None:
+    response = await authenticated_client.get(
+        f"/applications/{foreign_application.id}/stats"
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
 async def test_cancel_of_foreign_deployment_is_not_found(
     authenticated_client: AsyncClient,
     test_db_session: AsyncSession,
