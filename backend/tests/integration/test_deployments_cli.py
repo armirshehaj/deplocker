@@ -15,6 +15,7 @@ from tests.database import TEST_DB_URL
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
     COMMIT,
+    FakeCaddyService,
     FakeDockerService,
     FakeGitService,
 )
@@ -37,9 +38,13 @@ def command_database(monkeypatch: pytest.MonkeyPatch) -> None:
 def use_fakes(
     monkeypatch: pytest.MonkeyPatch, git: FakeGitService, docker: FakeDockerService
 ) -> None:
-    """Has the commands use `git` and `docker` in place of the real services."""
+    """Has the commands use `git` and `docker` in place of the real services, and
+    a stand-in for Caddy."""
     monkeypatch.setattr("app.cli.deployments.GitService", lambda: git)
     monkeypatch.setattr("app.cli.deployments.DockerService", lambda client: docker)
+    monkeypatch.setattr(
+        "app.cli.deployments.CaddyService", lambda client: FakeCaddyService()
+    )
 
 
 async def invoke(*arguments: str) -> Result:
@@ -72,6 +77,7 @@ async def test_run_and_show(
         f"Image       {image_tag(committed_application.id, COMMIT.hash)}",
         f"Container   {container.id}",
         "Application running",
+        f"Domain      {committed_application.domain}",
     ]
     assert took.startswith("Took")
 

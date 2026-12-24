@@ -1,6 +1,6 @@
-"""Stand-ins for the Git and Docker services, which let tests of the deployment
-pipeline and of the `deplocker` commands run without a repository or a Docker
-daemon. A `Gate` holds them at the start of a phase, so a test can look at the
+"""Stand-ins for the Git, Docker and Caddy services, which let tests of the deployment
+pipeline and of the `deplocker` commands run without a repository, a Docker
+daemon or Caddy. A `Gate` holds them at the start of a phase, so a test can look at the
 deployment or cancel it meanwhile, and `fail_at` has them fail in a phase with
 the error the real service raises there."""
 
@@ -13,6 +13,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 from app.schemas.deployments import DeploymentStatus
+from app.services.caddy import CaddyService, CaddyUnavailableError, Route
 from app.services.docker import (
     BuildError,
     Container,
@@ -185,3 +186,28 @@ class FakeDockerService(DockerService):
             return False
         self.history.append(("remove", name))
         return True
+
+
+class FakeCaddyService(CaddyService):
+    """Holds the applications' routes in memory. While `unreachable`, every call
+    fails as when Caddy does not run."""
+
+    def __init__(self, *routes: Route) -> None:
+        self.routes = {route.application_id: route for route in routes}
+        self.unreachable = False
+
+    async def find_route(self, application_id: uuid.UUID) -> Route | None:
+        self._reach()
+        return self.routes.get(application_id)
+
+    async def add_route(self, route: Route) -> None:
+        self._reach()
+        self.routes[route.application_id] = route
+
+    async def remove_route(self, application_id: uuid.UUID) -> bool:
+        self._reach()
+        return self.routes.pop(application_id, None) is not None
+
+    def _reach(self) -> None:
+        if self.unreachable:
+            raise CaddyUnavailableError("Connection refused")

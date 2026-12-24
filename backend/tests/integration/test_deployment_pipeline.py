@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus, LogLine
+from app.services.caddy import DomainReservedError, Route
 from app.services.deployment import (
     DeploymentFinishedError,
     DeploymentInProgressError,
@@ -32,6 +33,7 @@ from app.utils.docker.names import ContainerRole, container_name, image_tag
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
     COMMIT,
+    FakeCaddyService,
     FakeDockerService,
     FakeGitService,
     Gate,
@@ -171,12 +173,14 @@ async def test_a_deployment_runs_from_pending_to_success(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
 ) -> None:
-    docker = FakeDockerService()
+    docker, caddy = FakeDockerService(), FakeCaddyService()
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
 
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, caddy
+    )
     await pipeline.execute(deployment_id)
 
     deployment = await read_deployment(committed_session_factory, deployment_id)
@@ -195,6 +199,13 @@ async def test_a_deployment_runs_from_pending_to_success(
         memory_mb=committed_application.memory_limit_mb,
         cpus=committed_application.cpu_limit,
     )
+    assert caddy.routes == {
+        committed_application.id: Route(
+            committed_application.id,
+            committed_application.domain,
+            committed_application.port,
+        )
+    }
     assert docker.probed_ports == [committed_application.port]
     log = log_path(deployment_id)
     assert deployment.log_uri == str(log)
@@ -213,6 +224,92 @@ async def test_a_deployment_runs_from_pending_to_success(
     assert application.last_deployed_at == deployment.completed_at
 
 
+async def test_a_changed_domain_and_port_are_routed_by_the_next_deployment(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    caddy = FakeCaddyService(
+        Route(committed_application.id, "former.deplocker.com", 8000)
+    )
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), FakeDockerService(), caddy
+    )
+
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+
+    assert list(caddy.routes.values()) == [
+        Route(
+            committed_application.id,
+            committed_application.domain,
+            committed_application.port,
+        )
+    ]
+
+
+async def test_a_deployment_without_caddy_fails_and_starts_no_container(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    docker, caddy = FakeDockerService(), FakeCaddyService()
+    caddy.unreachable = True
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, caddy
+    )
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+
+    await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == (
+        "Caddy's admin API is unreachable: Connection refused"
+    )
+    assert docker.history == []
+
+
+async def test_a_refused_route_gives_the_name_and_the_route_back(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    docker, caddy = FakeDockerService(), FakeCaddyService()
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, caddy
+    )
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+    running, routes = dict(docker.containers), dict(caddy.routes)
+    async with committed_session_factory() as session:
+        application = await session.get_one(ApplicationModel, committed_application.id)
+        application.domain = "deplocker.armir.dev"
+        await session.commit()
+    add_route = caddy.add_route
+
+    async def refuse_the_sites_domain(route: Route) -> None:
+        if route.domain == "deplocker.armir.dev":
+            raise DomainReservedError(f"{route.domain} is the platform's own domain")
+        await add_route(route)
+
+    caddy.add_route = refuse_the_sites_domain  # type: ignore[method-assign]
+    deployment_id = await new_deployment(
+        committed_session_factory, committed_application.id
+    )
+
+    await pipeline.execute(deployment_id)
+
+    deployment = await read_deployment(committed_session_factory, deployment_id)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.error_message == (
+        "deplocker.armir.dev is the platform's own domain"
+    )
+    assert docker.containers == running
+    assert caddy.routes == routes
+
+
 @pytest.mark.parametrize("phase", PHASES)
 async def test_each_phase_is_recorded_as_it_starts(
     committed_session_factory: async_sessionmaker[AsyncSession],
@@ -224,7 +321,10 @@ async def test_each_phase_is_recorded_as_it_starts(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+        committed_session_factory,
+        FakeGitService(gate),
+        FakeDockerService(gate),
+        FakeCaddyService(),
     )
 
     execution = asyncio.create_task(pipeline.execute(deployment_id))
@@ -250,7 +350,10 @@ async def test_a_client_polling_the_deployment_sees_its_phases_and_build_output(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+        committed_session_factory,
+        FakeGitService(gate),
+        FakeDockerService(gate),
+        FakeCaddyService(),
     )
 
     execution = asyncio.create_task(pipeline.execute(deployment_id))
@@ -277,7 +380,9 @@ async def test_a_redeploy_hands_the_name_to_the_new_version_once_it_serves(
     committed_application: ApplicationModel,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     first_id = await new_deployment(committed_session_factory, committed_application.id)
     await pipeline.execute(first_id)
     docker.history.clear()
@@ -322,7 +427,10 @@ async def test_a_failure_in_any_phase_is_recorded_and_leaves_nothing_behind(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(fail_at=phase), docker
+        committed_session_factory,
+        FakeGitService(fail_at=phase),
+        docker,
+        FakeCaddyService(),
     )
 
     await pipeline.execute(deployment_id)
@@ -356,7 +464,9 @@ async def test_a_failed_redeploy_leaves_the_running_version_and_its_record(
 ) -> None:
     git = FakeGitService()
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, git, docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, git, docker, FakeCaddyService()
+    )
     first_id = await new_deployment(committed_session_factory, committed_application.id)
     await pipeline.execute(first_id)
     running = dict(docker.containers)
@@ -383,7 +493,9 @@ async def test_a_failure_during_the_switch_leaves_the_running_version_its_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     first_id = await new_deployment(committed_session_factory, committed_application.id)
     await pipeline.execute(first_id)
     running = dict(docker.containers)
@@ -419,17 +531,22 @@ async def test_a_failure_during_the_switch_leaves_the_running_version_its_name(
     assert application.last_deployed_at == first.completed_at
 
 
-async def test_a_success_that_cannot_be_recorded_gives_the_name_back(
+async def test_a_success_that_cannot_be_recorded_gives_the_name_and_the_route_back(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    docker, caddy = FakeDockerService(), FakeCaddyService()
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, caddy
+    )
     first_id = await new_deployment(committed_session_factory, committed_application.id)
     await pipeline.execute(first_id)
     running = dict(docker.containers)
     docker.history.clear()
+    # The route as it was before the application's domain and port changed
+    former = Route(committed_application.id, "former.deplocker.com", 8000)
+    caddy.routes[committed_application.id] = former
     second_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
@@ -465,6 +582,7 @@ async def test_a_success_that_cannot_be_recorded_gives_the_name_back(
         ("remove", next_version),
     ]
     assert docker.containers == running
+    assert list(caddy.routes.values()) == [former]
     first = await read_deployment(committed_session_factory, first_id)
     application = await read_application(
         committed_session_factory, committed_application.id
@@ -482,7 +600,9 @@ async def test_a_cancel_during_the_switch_finds_the_deployment_finished(
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
         await renaming.wait()
@@ -511,7 +631,9 @@ async def test_an_api_stop_during_the_switch_lets_the_deployment_succeed(
     committed_application: ApplicationModel,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     await pipeline.execute(
         await new_deployment(committed_session_factory, committed_application.id)
     )
@@ -556,7 +678,9 @@ async def test_the_next_deployment_repairs_a_switch_cut_short(
     left: ContainerRole,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     await pipeline.execute(
         await new_deployment(committed_session_factory, committed_application.id)
     )
@@ -586,7 +710,9 @@ async def test_a_refused_restore_fails_the_deployment_and_changes_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     await pipeline.execute(
         await new_deployment(committed_session_factory, committed_application.id)
     )
@@ -630,7 +756,9 @@ async def test_an_unexpected_error_is_logged_and_recorded_as_such(
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
-    pipeline = DeploymentPipeline(committed_session_factory, git, FakeDockerService())
+    pipeline = DeploymentPipeline(
+        committed_session_factory, git, FakeDockerService(), FakeCaddyService()
+    )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
         await pipeline.execute(deployment_id)
@@ -654,7 +782,7 @@ async def test_a_cancelled_deployment_is_recorded_and_leaves_nothing_behind(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker
+        committed_session_factory, FakeGitService(gate), docker, FakeCaddyService()
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -691,7 +819,11 @@ async def test_a_deployment_cancelled_in_any_phase_stops_and_leaves_nothing_behi
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+        committed_session_factory,
+        FakeGitService(gate),
+        docker,
+        FakeCaddyService(),
+        watch_interval=0.05,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -727,6 +859,7 @@ async def test_a_cancelled_deployment_holds_its_application_until_it_has_stopped
         committed_session_factory,
         FakeGitService(gate),
         FakeDockerService(gate),
+        FakeCaddyService(),
         watch_interval=3600,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
@@ -756,7 +889,11 @@ async def test_a_cancelled_deployment_holds_its_application_while_it_cleans_up(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+        committed_session_factory,
+        FakeGitService(gate),
+        docker,
+        FakeCaddyService(),
+        watch_interval=0.05,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -787,7 +924,11 @@ async def test_a_cleanup_runs_to_its_end_when_the_api_stops_meanwhile(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+        committed_session_factory,
+        FakeGitService(gate),
+        docker,
+        FakeCaddyService(),
+        watch_interval=0.05,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -821,7 +962,11 @@ async def test_a_deployment_finished_elsewhere_removes_its_new_version(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker, watch_interval=0.05
+        committed_session_factory,
+        FakeGitService(gate),
+        docker,
+        FakeCaddyService(),
+        watch_interval=0.05,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -856,7 +1001,9 @@ async def test_a_deployment_cancelled_before_it_starts_does_nothing(
         committed_session_factory, committed_application.id
     )
     await cancel(committed_session_factory, deployment_id)
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
         await pipeline.execute(deployment_id)
@@ -890,7 +1037,9 @@ async def test_a_container_left_behind_is_logged_and_removed_by_the_next_deploym
     deployment_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
         await pipeline.execute(deployment_id)
@@ -933,7 +1082,10 @@ async def test_a_deployment_finished_elsewhere_keeps_its_record(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+        committed_session_factory,
+        FakeGitService(gate),
+        FakeDockerService(gate),
+        FakeCaddyService(),
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -965,7 +1117,11 @@ async def test_a_deployment_cancelled_before_its_success_is_recorded_is_undone(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), docker, watch_interval=3600
+        committed_session_factory,
+        FakeGitService(gate),
+        docker,
+        FakeCaddyService(),
+        watch_interval=3600,
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -998,7 +1154,10 @@ async def test_a_deployment_deleted_meanwhile_stays_deleted(
         committed_session_factory, committed_application.id
     )
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(gate), FakeDockerService(gate)
+        committed_session_factory,
+        FakeGitService(gate),
+        FakeDockerService(gate),
+        FakeCaddyService(),
     )
     execution = asyncio.create_task(pipeline.execute(deployment_id))
     async with asyncio.timeout(REACH_TIMEOUT_SECONDS):
@@ -1038,6 +1197,7 @@ async def test_a_failure_that_cannot_be_recorded_is_logged(
         committed_session_factory,
         FakeGitService(fail_at=phase),
         FakeDockerService(fail_at=phase),
+        FakeCaddyService(),
     )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):
@@ -1056,7 +1216,9 @@ async def test_deployments_left_unfinished_are_recorded_as_interrupted(
     phase: DeploymentStatus,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     finished_id = await new_deployment(
         committed_session_factory, committed_application.id
     )
@@ -1102,7 +1264,9 @@ async def test_the_startup_cleanup_gives_the_name_back_after_a_switch_cut_short(
     left: ContainerRole,
 ) -> None:
     docker = FakeDockerService()
-    pipeline = DeploymentPipeline(committed_session_factory, FakeGitService(), docker)
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), docker, FakeCaddyService()
+    )
     await pipeline.execute(
         await new_deployment(committed_session_factory, committed_application.id)
     )
@@ -1139,7 +1303,10 @@ async def test_a_deployment_left_unfinished_after_its_cancel_is_recorded_cancell
     await advance(committed_session_factory, deployment_id, DeploymentStatus.BUILDING)
     await cancel(committed_session_factory, deployment_id)
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(), FakeDockerService()
+        committed_session_factory,
+        FakeGitService(),
+        FakeDockerService(),
+        FakeCaddyService(),
     )
 
     assert await pipeline.finish_interrupted_deployments() == 1
@@ -1188,7 +1355,10 @@ async def test_an_error_with_one_unfinished_deployment_leaves_the_others_failed(
         for application_id in (committed_application.id, other.id)
     ]
     pipeline = DeploymentPipeline(
-        committed_session_factory, FakeGitService(), FakeDockerService()
+        committed_session_factory,
+        FakeGitService(),
+        FakeDockerService(),
+        FakeCaddyService(),
     )
 
     with caplog.at_level(logging.ERROR, logger="app.services.deployment_pipeline"):

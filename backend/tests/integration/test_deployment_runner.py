@@ -17,7 +17,7 @@ from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
 from app.utils.deployments.runner import get_deployment_runner
-from tests.deployment_fakes import FakeDockerService, FakeGitService
+from tests.deployment_fakes import FakeCaddyService, FakeDockerService, FakeGitService
 
 pytestmark = pytest.mark.anyio
 
@@ -32,7 +32,10 @@ async def test_a_started_deployment_runs_to_success(
         )
     runner = DeploymentRunner(
         DeploymentPipeline(
-            committed_session_factory, FakeGitService(), FakeDockerService()
+            committed_session_factory,
+            FakeGitService(),
+            FakeDockerService(),
+            FakeCaddyService(),
         )
     )
 

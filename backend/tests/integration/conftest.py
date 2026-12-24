@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import aiodocker
 import fakeredis
+import httpx
 import pytest
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
@@ -19,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.cache import redis
+from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.main import app
 from app.models import (
@@ -33,6 +35,7 @@ from app.schemas.applications import ApplicationResponse
 from app.schemas.deployments import DeploymentStatus
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectResponse
+from app.services.caddy import ROUTES_PATH
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
 from app.utils.auth.deplocker_auth import generate_jwt
@@ -417,3 +420,13 @@ async def build(
         except aiodocker.DockerError as error:
             if error.status != HTTPStatus.NOT_FOUND:
                 raise
+
+
+@pytest.fixture
+async def caddy() -> AsyncIterator[httpx.AsyncClient]:
+    """A client of Caddy's admin API, whose routes are put back after the
+    test."""
+    async with caddy_client() as client:
+        before = (await client.get(ROUTES_PATH)).json()
+        yield client
+        (await client.patch(ROUTES_PATH, json=before)).raise_for_status()

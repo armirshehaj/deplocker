@@ -1,12 +1,11 @@
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiodocker
 import httpx
 import pytest
 
-from app.core.caddy import caddy_client
 from app.services.caddy import ROUTES_PATH, CaddyService, DomainReservedError, Route
 from app.services.docker import DockerService, ResourceLimits
 
@@ -21,16 +20,6 @@ FROM busybox:1.36
 RUN mkdir /www && echo hello from deplocker > /www/index.html
 CMD ["httpd", "-f", "-p", "8000", "-h", "/www"]
 """
-
-
-@pytest.fixture
-async def caddy() -> AsyncIterator[httpx.AsyncClient]:
-    """A client of Caddy's admin API, whose routes are put back after the
-    test."""
-    async with caddy_client() as client:
-        before = (await client.get(ROUTES_PATH)).json()
-        yield client
-        (await client.patch(ROUTES_PATH, json=before)).raise_for_status()
 
 
 async def site_routes(caddy: httpx.AsyncClient) -> list[Any]:
@@ -77,6 +66,15 @@ async def test_a_changed_domain_and_port_replace_the_route(
     await service.add_route(moved)
 
     assert await service.list_routes() == [moved]
+
+
+async def test_finding_a_route(caddy: httpx.AsyncClient) -> None:
+    service = CaddyService(caddy)
+    route = Route(uuid.uuid4(), "shop.deplocker.com", 3000)
+    await service.add_route(route)
+
+    assert await service.find_route(route.application_id) == route
+    assert await service.find_route(uuid.uuid4()) is None
 
 
 async def test_removing_a_route_already_gone(caddy: httpx.AsyncClient) -> None:

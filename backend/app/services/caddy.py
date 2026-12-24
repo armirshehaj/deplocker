@@ -82,6 +82,16 @@ class CaddyService:
             return False
         return True
 
+    async def find_route(self, application_id: uuid.UUID) -> Route | None:
+        """An application's route, or None when it has none."""
+        try:
+            response = await self._call("GET", f"/id/{container_name(application_id)}")
+        except CaddyRequestError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            return None
+        return _read_route(response.json())
+
     async def list_routes(self) -> list[Route]:
         """The applications' routes."""
         return [

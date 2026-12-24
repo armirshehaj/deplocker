@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.core.cache import redis
+from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.core.migrations import ensure_schema_is_current
 from app.logging_conf.setup import setup_logging
@@ -17,6 +18,7 @@ from app.routers import (
     orgs_router,
     projects_router,
 )
+from app.services.caddy import CaddyService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
@@ -34,14 +36,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, DeploymentRunner], 
 
     await ensure_schema_is_current(async_engine)
 
-    async with docker_client() as client:
+    async with docker_client() as client, caddy_client() as caddy:
         docker = DockerService(client)
         # Refuses to start without the Docker daemon, or the network the deployed
         # applications join
         logger.info("Docker daemon %s is reachable", await docker.daemon_version())
         await docker.ensure_network()
 
-        pipeline = DeploymentPipeline(async_session, GitService(), docker)
+        pipeline = DeploymentPipeline(
+            async_session, GitService(), docker, CaddyService(caddy)
+        )
         # Before the runner starts any deployment, so that it fails none of the
         # API's own
         if interrupted := await pipeline.finish_interrupted_deployments():
@@ -50,7 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, DeploymentRunner], 
         # Requests read it from their state, through get_deployment_runner
         yield {"deployment_runner": runner}
 
-        # Before the Docker client and the database connections close
+        # Before the Docker and Caddy clients and the database connections close
         await runner.shutdown()
 
     await async_engine.dispose()
