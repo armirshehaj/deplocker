@@ -21,6 +21,7 @@ from app.services.docker import (
     ContainerNotServingError,
     DaemonError,
     DockerService,
+    DockerUnavailableError,
     Image,
     ImageNotFoundError,
     ResourceLimits,
@@ -96,7 +97,8 @@ class FakeDockerService(DockerService):
     and the ports it probes them on. It reaches no daemon: it finds, renames and
     removes containers in its records, so the real switch and restore run on
     them. `history` lists what it does to them, in order: each run, probe,
-    rename and removal, with the containers' names."""
+    rename and removal, with the containers' names. While `unreachable`, it
+    reports no daemon version, as when the daemon does not run."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None
@@ -107,6 +109,12 @@ class FakeDockerService(DockerService):
         self.containers: dict[str, FakeContainer] = {}
         self.probed_ports: list[int] = []
         self.history: list[tuple[str, ...]] = []
+        self.unreachable = False
+
+    async def daemon_version(self) -> str:
+        if self.unreachable:
+            raise DockerUnavailableError("Connection refused")
+        return "29.10.0"
 
     async def build_image(
         self,

@@ -41,9 +41,10 @@ from app.services.docker import DockerService
 from app.utils.auth.deplocker_auth import generate_jwt
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.docker.names import ContainerRole, container_name
+from app.utils.docker.service import get_docker_service
 from app.utils.routing.caddy import get_caddy_service
 from tests.database import TEST_DB_URL
-from tests.deployment_fakes import FakeCaddyService
+from tests.deployment_fakes import FakeCaddyService, FakeDockerService
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -387,6 +388,15 @@ def deployment_runner() -> Generator[MagicMock, None, None]:
     app.dependency_overrides[get_deployment_runner] = lambda: runner
     yield runner
     app.dependency_overrides.pop(get_deployment_runner, None)
+
+
+@pytest.fixture(autouse=True)
+def fake_docker() -> Generator[FakeDockerService, None, None]:
+    """Stands in for the API's Docker service, which its lifespan creates."""
+    docker = FakeDockerService()
+    app.dependency_overrides[get_docker_service] = lambda: docker
+    yield docker
+    app.dependency_overrides.pop(get_docker_service, None)
 
 
 @pytest.fixture(autouse=True)

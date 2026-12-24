@@ -52,9 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, object], None]:
             logger.info("Finished %d deployments left unfinished", interrupted)
         runner = DeploymentRunner(pipeline)
         syncing = asyncio.create_task(keep_routes_synced(async_session, caddy))
-        # Requests read them from their state, through get_deployment_runner and
-        # get_caddy_service
-        yield {"deployment_runner": runner, "caddy": caddy}
+        # Requests read them from their state, through get_deployment_runner,
+        # get_docker_service and get_caddy_service
+        yield {"deployment_runner": runner, "docker": docker, "caddy": caddy}
 
         # Before the Docker and Caddy clients and the database connections close
         await runner.shutdown()

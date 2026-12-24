@@ -146,6 +146,10 @@ A `Route` sends the requests for a domain to a port of an application's containe
 
 Caddy serves HTTPS for the domains its routes name, except on the port `http_port` gives in the Caddyfile. The development and test stacks set `HTTP_PORT` to 8082, the port they serve on, so a route leaves them on plain HTTP.
 
+### Health
+
+`GET /health` checks the database, the cache and the Docker daemon, and reports each under `checks` as `ok` or its error. It answers 200 when all three are, and 503 with a `degraded` status otherwise, which the api container's healthcheck, and so `make deploy`, reads as unhealthy. The daemon has `DAEMON_CHECK_TIMEOUT_SECONDS` (3) to answer, less than the healthcheck's own 5 seconds. The route takes the Docker service from the `get_docker_service` dependency (`app/utils/docker/service.py`), which the lifespan provides as it does the runner; integration tests get the autouse `fake_docker` in its place. By hand: `curl http://localhost:8080/health`, and `deplocker docker version` for the daemon alone.
+
 ### Startup and migrations
 
 Alembic owns the schema. The container entrypoint (`scripts/entrypoint.sh`) runs `alembic upgrade head` before the app starts, and the FastAPI lifespan calls `ensure_schema_is_current` (`app/core/migrations.py`), which refuses to start unless the database is at the migration head — a stale schema fails loudly rather than being patched at runtime. It then asks the Docker daemon for its version, logs it, and likewise refuses to start when the daemon is out of reach or the deployed applications' network is missing. Alembic (`alembic/env.py`) imports all models explicitly and uses the same `DATABASE_URL` from `app.core.database`.
