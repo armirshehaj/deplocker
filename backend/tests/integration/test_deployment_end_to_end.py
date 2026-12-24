@@ -1,7 +1,7 @@
 """Deployments as a client drives them, from the deploy request to a serving
 container: the requests go through the API, a real runner runs the pipeline, git
 clones a repository on the test's disk, and the image is built and run on the
-host's Docker daemon."""
+host's Docker daemon, and served on its domain by the test stack's Caddy."""
 
 import asyncio
 import itertools
@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.database import get_db_session
 from app.main import app
 from app.models import ApplicationModel, DeploymentModel
+from app.services.caddy import CaddyService
 from app.services.deployment_pipeline import CANCELLED, DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService, ResourceLimits
@@ -32,9 +33,10 @@ from app.utils.auth.shared import get_current_session
 from app.utils.deployments.runner import get_deployment_runner
 from app.utils.deployments.transitions import TERMINAL_STATUSES
 from app.utils.docker.names import ContainerRole, container_name
+from app.utils.routing.caddy import get_caddy_service
 from tests.docker_builds import docker_processes, is_step_output
 
-pytestmark = [pytest.mark.docker, pytest.mark.anyio]
+pytestmark = [pytest.mark.docker, pytest.mark.caddy, pytest.mark.anyio]
 
 # How long a test waits for a deployment: longer than its health check's 60
 # seconds, so a container that never serves fails its deployment first
@@ -115,6 +117,7 @@ async def api(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_application: ApplicationModel,
     docker: aiodocker.Docker,
+    caddy: httpx.AsyncClient,
 ) -> AsyncIterator[AsyncClient]:
     """A client of the API, signed in as the owner of `committed_application`'s
     organization. Each request has a session of its own, and deployments run on a
@@ -131,12 +134,14 @@ async def api(
             committed_session_factory,
             GitService(allowed_protocols=("file",)),
             DockerService(docker),
+            CaddyService(caddy),
         )
     )
     owner_id = committed_application.project.organization.owner_id
     app.dependency_overrides[get_db_session] = session_per_request
     app.dependency_overrides[get_current_session] = lambda: {"user_id": owner_id}
     app.dependency_overrides[get_deployment_runner] = lambda: runner
+    app.dependency_overrides[get_caddy_service] = lambda: CaddyService(caddy)
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://localhost:8080"
@@ -256,6 +261,12 @@ async def page(application_id: uuid.UUID) -> str:
     return response.text
 
 
+async def visit(domain: str) -> httpx.Response:
+    """What Caddy answers a visitor of `domain`."""
+    async with httpx.AsyncClient() as client:
+        return await client.get("http://caddy:8082/", headers={"Host": domain})
+
+
 async def exists(docker: aiodocker.Docker, container: str) -> bool:
     """Whether the daemon has a container of that id or name."""
     try:
@@ -333,6 +344,48 @@ async def test_a_deployment_serves_the_commit_of_its_repository(
     assert container["State"]["Running"]
     assert container["Config"]["Image"] == deployment["image_tag"]
     assert await page(application_id) == "first version\n"
+    assert (await visit("website.deplocker.com")).text == "first version\n"
+
+
+async def test_a_deleted_application_no_longer_answers_on_its_domain(
+    api: AsyncClient,
+    application_id: uuid.UUID,
+    repository: Repository,
+    docker: aiodocker.Docker,
+) -> None:
+    repository.commit(web_server("first version"))
+    deployment = await deploy(api, application_id)
+    assert (await visit("website.deplocker.com")).text == "first version\n"
+
+    response = await api.delete(f"/applications/{application_id}")
+    assert response.status_code == HTTPStatus.NO_CONTENT, response.text
+
+    # The web app, which this stack leaves out, gets the domain
+    answer = await visit("website.deplocker.com")
+    assert answer.status_code == HTTPStatus.BAD_GATEWAY
+    # The fixtures find what to remove in the records, now gone
+    await docker.containers.container(container_name(application_id)).delete(force=True)
+    await docker.images.delete(deployment["image_tag"], force=True)
+
+
+async def test_a_redeploy_moves_the_application_to_its_changed_domain(
+    api: AsyncClient, application_id: uuid.UUID, repository: Repository
+) -> None:
+    repository.commit(web_server("first version"))
+    first = await deploy(api, application_id)
+    assert first["status"] == "success", first["error_message"]
+    response = await api.patch(
+        f"/applications/{application_id}", json={"domain": "moved.deplocker.com"}
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    second = await deploy(api, application_id)
+
+    assert second["status"] == "success", second["error_message"]
+    assert (await visit("moved.deplocker.com")).text == "first version\n"
+    # The web app, which this stack leaves out, gets the former domain
+    former = await visit("website.deplocker.com")
+    assert former.status_code == HTTPStatus.BAD_GATEWAY
 
 
 async def test_a_redeploy_serves_the_new_commit_and_removes_the_previous_version(

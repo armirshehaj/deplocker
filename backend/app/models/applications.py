@@ -64,6 +64,10 @@ class ApplicationModel(Base):
     # Docker container IDs are 64 hex characters
     container_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     image_tag: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The domain and port the running container is routed by. `domain` and `port`
+    # above may have changed since, which the next deployment applies
+    routed_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    routed_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=func.now(), server_default=func.now()
@@ -79,8 +83,9 @@ class ApplicationModel(Base):
     )
 
     # Names and slugs are unique within a project, so tenants don't compete for
-    # them.
+    # them; a domain leads to one application.
     __table_args__ = (
         UniqueConstraint("project_id", "name", name="uq_applications_project_id_name"),
         UniqueConstraint("project_id", "slug", name="uq_applications_project_id_slug"),
+        UniqueConstraint("routed_domain", name="uq_applications_routed_domain"),
     )

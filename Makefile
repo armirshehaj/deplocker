@@ -253,7 +253,8 @@ publish:
 ##
 ## --wait blocks until api reports healthy and fails the job if it does not.
 ## `up` leaves an unchanged caddy container running, so the reload applies the
-## checked-out Caddyfile; Caddy skips it when the file is unchanged.
+## checked-out Caddyfile. The reload drops the deployed applications' routes,
+## which the sync puts back; if the sync fails, the API retries it by itself.
 deploy:
 	$(require_image_sha)
 	$(DC_PROD) up -d \
@@ -261,3 +262,4 @@ deploy:
 		--wait-timeout 180 \
 		--remove-orphans
 	$(DC_PROD) exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+	-$(DC_PROD) exec -T api deplocker caddy sync

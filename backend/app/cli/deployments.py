@@ -5,10 +5,12 @@ from typing import Annotated
 
 import typer
 
+from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
 from app.schemas.deployments import DeploymentStatus, LogLine
+from app.services.caddy import CaddyService
 from app.services.deployment import (
     DeploymentFinishedError,
     DeploymentInProgressError,
@@ -36,7 +38,7 @@ async def run(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
 ) -> None:
     """Deploy an application as the platform does, from a clone of its branch to
-    a container that serves it. Each new status, and each line of the build's
+    a container that serves it on its domain. Each new status, and each line of the build's
     output, shows as a client polling the deployment sees it. A deployment that
     does not succeed prints its error and exits with status 1."""
     async with database_session_factory() as session_factory:
@@ -55,9 +57,12 @@ async def run(
                 raise typer.Exit(1) from error
 
         started = time.perf_counter()
-        async with docker_client() as client:
+        async with docker_client() as client, caddy_client() as caddy:
             pipeline = DeploymentPipeline(
-                session_factory, GitService(), DockerService(client)
+                session_factory,
+                GitService(),
+                DockerService(client),
+                CaddyService(caddy),
             )
             execution = asyncio.create_task(pipeline.execute(deployment.id))
             try:
@@ -93,6 +98,8 @@ async def run(
     if deployment.container_id is not None:
         typer.echo(f"Container   {deployment.container_id}")
     typer.echo(f"Application {application.status.value}")
+    if deployment.status == DeploymentStatus.SUCCESS:
+        typer.echo(f"Domain      {application.domain}")
     typer.echo(f"Took        {elapsed:.1f}s")
     if deployment.status != DeploymentStatus.SUCCESS:
         typer.secho(

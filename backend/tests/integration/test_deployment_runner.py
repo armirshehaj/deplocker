@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.main import app
 from app.models import ApplicationModel, DeploymentModel
 from app.schemas.deployments import DeploymentStatus
+from app.services.caddy import CaddyService
 from app.services.deployment import DeploymentService
 from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
 from app.utils.deployments.runner import get_deployment_runner
-from tests.deployment_fakes import FakeDockerService, FakeGitService
+from app.utils.routing.caddy import get_caddy_service
+from tests.deployment_fakes import FakeCaddyService, FakeDockerService, FakeGitService
 
 pytestmark = pytest.mark.anyio
 
@@ -32,7 +34,10 @@ async def test_a_started_deployment_runs_to_success(
         )
     runner = DeploymentRunner(
         DeploymentPipeline(
-            committed_session_factory, FakeGitService(), FakeDockerService()
+            committed_session_factory,
+            FakeGitService(),
+            FakeDockerService(),
+            FakeCaddyService(),
         )
     )
 
@@ -90,7 +95,7 @@ async def test_shutdown_waits_until_each_running_deployment_has_stopped() -> Non
 async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    started = asyncio.Event()
+    started, syncing = asyncio.Event(), asyncio.Event()
     events = []
 
     @asynccontextmanager
@@ -107,6 +112,14 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
         finally:
             events.append("deployment stopped")
 
+    async def sync_until_cancelled(*arguments: object) -> None:
+        syncing.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("route sync stopped")
+
+    monkeypatch.setattr("app.main.keep_routes_synced", sync_until_cancelled)
     monkeypatch.setattr("app.main.ensure_schema_is_current", AsyncMock())
     monkeypatch.setattr("app.main.docker_client", recorded_client)
     monkeypatch.setattr(
@@ -125,12 +138,16 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
     )
 
     async with asyncio.timeout(5), app.router.lifespan_context(app) as state:
-        runner = get_deployment_runner(Request({"type": "http", "state": state}))
+        request = Request({"type": "http", "state": state})
+        assert isinstance(get_caddy_service(request), CaddyService)
+        runner = get_deployment_runner(request)
         runner.start(uuid.uuid4())
         await started.wait()
+        await syncing.wait()
 
     assert events == [
         "interrupted deployments finished",
         "deployment stopped",
+        "route sync stopped",
         "Docker client closed",
     ]

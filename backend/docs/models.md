@@ -50,6 +50,8 @@ erDiagram
     INTEGER memory_limit_mb
     VARCHAR(255) name
     INTEGER port
+    VARCHAR(255) routed_domain UK "nullable"
+    INTEGER routed_port "nullable"
     VARCHAR(100) slug
     ENUM status
     DATETIME updated_at "nullable"
@@ -205,7 +207,8 @@ cancelled.
 
 An application belongs to one project. Its `name` and `slug` are unique within
 that project. `domain` is unique across all applications, because the domain
-alone identifies which application a request is for.
+alone identifies which application a request is for. It is a full hostname, held
+in lowercase.
 
 Its configuration says where the code lives and how to run it:
 
@@ -237,9 +240,15 @@ application's name. A deployment that fails, is cancelled or is interrupted
 leaves the application as it was: the container the record names keeps
 serving, and an application whose first deployment fails stays `created`.
 
-Deleting an application deletes its deployments. An application with a
-deployment in progress is not deleted until that deployment finishes or is
-cancelled.
+`routed_domain` and `routed_port` are the domain and port the running container
+is routed by, recorded in that same transaction. They differ from `domain` and
+`port` once those change, until the next deployment applies the change. Caddy's
+routes are restored from them. A domain routes to one application: one that
+goes live with a domain takes it from the application still routed by it.
+
+Deleting an application deletes its deployments, and its domain no longer leads
+to it. An application with a deployment in progress is not deleted until that
+deployment finishes or is cancelled.
 
 ### `deployments`
 

@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -12,6 +13,7 @@ from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
 from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus
+from app.services.caddy import CaddyError, CaddyService, Route
 from app.services.docker import DockerError, DockerService, ResourceLimits
 from app.services.git import GitError, GitService
 from app.utils.deployments.cancellation import (
@@ -24,11 +26,12 @@ from app.utils.deployments.logs import DeploymentLogWriter, log_path, log_size
 from app.utils.deployments.transitions import TERMINAL_STATUSES
 from app.utils.deployments.workspace import deployment_workspace
 from app.utils.docker.names import ContainerRole, image_tag
+from app.utils.routing.caddy import remove_routes
 
 logger = logging.getLogger(__name__)
 
-# The reason recorded for a deployment that an error outside the Git and Docker
-# services stopped, whose details are logged
+# The reason recorded for a deployment that an error outside the Git, Docker
+# and Caddy services stopped, whose details are logged
 UNEXPECTED_FAILURE = "The deployment failed unexpectedly."
 # The reason recorded for a deployment cut short before it finished, by the API
 # stopping or the command running it being interrupted
@@ -52,6 +55,7 @@ class DeploymentPipeline:
         session_factory: async_sessionmaker[AsyncSession],
         git: GitService,
         docker: DockerService,
+        caddy: CaddyService,
         watch_interval: float = WATCH_INTERVAL_SECONDS,
     ) -> None:
         """`session_factory` must keep objects loaded through a commit
@@ -61,19 +65,20 @@ class DeploymentPipeline:
         self.session_factory = session_factory
         self.git = git
         self.docker = docker
+        self.caddy = caddy
         self.watch_interval = watch_interval
 
     async def execute(self, deployment_id: uuid.UUID) -> None:
         """Runs a pending deployment to success. Each phase's status is committed
         as the phase starts, so a reader of the record sees the deployment's
         progress. The new version starts beside the one that serves, and takes
-        the application's name once it accepts connections, in the transaction
-        that records the success; the success also records the application
-        `running`, with its new container and image, and the previous version is
-        removed after it.
+        the application's name once it accepts connections, and the application's
+        domain is routed to it, in the transaction that records the success; the
+        success also records the application `running`, with its new container
+        and image, and the previous version is removed after it.
 
         A deployment that fails records `failed`, with the reason as its
-        `error_message`: the Git or Docker service's own message, or
+        `error_message`: the Git, Docker or Caddy service's own message, or
         UNEXPECTED_FAILURE for any other error, which is logged. One whose task
         is cancelled records INTERRUPTED, unless its switch has begun: the switch
         and the commit of the success then run to their end, and a success they
@@ -82,13 +87,15 @@ class DeploymentPipeline:
         `watch_interval` seconds while it works, and records `cancelled`. In
         every case the workspace is removed, and once the deploying phase has
         begun, the application's containers are restored to the one its record
-        names before the deployment's record is finished. The application's
-        record changes only with a success. A record another writer finished or
-        deleted meanwhile is left as it is."""
+        names, and its route put back as it was, before the deployment's record
+        is finished. The application's record changes only with a success. A
+        record another writer finished or deleted meanwhile is left as it is."""
         async with self.session_factory() as session:
             # The application whose containers the deployment has begun changing:
             # from then on, its cleanup restores them
             replacing: uuid.UUID | None = None
+            # Puts back the route the application had before the deployment
+            undo_route: Callable[[], Awaitable[None]] | None = None
             # The reason recorded if the deployment fails
             failure = UNEXPECTED_FAILURE
             succeeded = False
@@ -128,6 +135,11 @@ class DeploymentPipeline:
                     deployment.log_size = log.size
                     await self._advance(session, deployment, DeploymentStatus.DEPLOYING)
                     replacing = application.id
+                    undo_route = partial(
+                        self._restore_route,
+                        application.id,
+                        await self.caddy.find_route(application.id),
+                    )
                     # Clears what an earlier deployment cut short left behind
                     await self.docker.restore_containers(
                         application.id, application.container_id
@@ -157,9 +169,7 @@ class DeploymentPipeline:
                 application.container_id = container.id
                 application.image_tag = tag
                 application.last_deployed_at = func.now()
-                await run_to_completion(
-                    self._go_live(session, deployment, application.id)
-                )
+                await run_to_completion(self._go_live(session, deployment, application))
                 succeeded = True
                 await run_to_completion(self._restore(application.id, container.id))
             except asyncio.CancelledError:
@@ -169,13 +179,15 @@ class DeploymentPipeline:
                 # A cancel was requested, or another writer finished or deleted
                 # the record
                 logger.info("Deployment %s was stopped", deployment_id)
-            except (GitError, DockerError) as error:
+            except (GitError, DockerError, CaddyError) as error:
                 failure = str(error)
             except Exception:
                 logger.exception("Deployment %s failed", deployment_id)
             finally:
                 if not succeeded:
-                    await self._finish(session, deployment_id, failure, replacing)
+                    await self._finish(
+                        session, deployment_id, failure, replacing, undo_route
+                    )
 
     async def finish_interrupted_deployments(self) -> int:
         """Finishes every deployment that has not finished, as a failure does:
@@ -233,18 +245,41 @@ class DeploymentPipeline:
         self,
         session: AsyncSession,
         deployment: DeploymentModel,
-        application_id: uuid.UUID,
+        application: ApplicationModel,
     ) -> None:
-        """Hands the application's name to the new version and commits the
-        deployment's success, with every change pending in the session, unless
-        its record asks it to stop, which raises StopRequestedError. The row stays
-        locked from that check to the commit, so a cancel requested during the
-        switch waits, then finds the deployment finished."""
+        """Hands the application's name to the new version, routes the
+        application's domain to its port and commits the deployment's success,
+        with every change pending in the session, unless its record asks it to
+        stop, which raises StopRequestedError. The row stays locked from that
+        check to the commit, so a cancel requested during the switch waits, then
+        finds the deployment finished. An application still routed by the domain,
+        which it gave up without deploying since, loses its route."""
         if await stop_requested(session, deployment.id, lock=True):
             raise StopRequestedError(f"Deployment {deployment.id} was asked to stop")
-        await self.docker.switch_to_next(application_id)
+        # The domain may have changed, and gone to another application, since the
+        # deployment started; the lock keeps it as it is until the commit. The port
+        # stays the one the new version was checked on
+        await session.refresh(application, ["domain"], with_for_update=True)
+        await self.docker.switch_to_next(application.id)
+        await self.caddy.add_route(
+            Route(application.id, application.domain, application.port)
+        )
+        displaced = (
+            await session.scalars(
+                update(ApplicationModel)
+                .where(
+                    ApplicationModel.routed_domain == application.domain,
+                    ApplicationModel.id != application.id,
+                )
+                .values(routed_domain=None, routed_port=None)
+                .returning(ApplicationModel.id)
+            )
+        ).all()
+        application.routed_domain = application.domain
+        application.routed_port = application.port
         deployment.status = DeploymentStatus.SUCCESS
         await session.commit()
+        await remove_routes(self.caddy, displaced)
 
     async def _finish(
         self,
@@ -252,12 +287,14 @@ class DeploymentPipeline:
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
+        undo_route: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         """Finishes a deployment that did not succeed, and returns whether it did:
         `cancelled` with CANCELLED if a cancel was requested by then, otherwise
         `failed` for `reason`. One that was `replacing` an application's
         containers first restores them to the one the application's record names,
-        which is the deployment's own only when its success reached the database.
+        which is the deployment's own only when its success reached the database;
+        unless it did, `undo_route` then puts the application's route back.
 
         A record another writer finished or deleted meanwhile is left as it is,
         but the containers are still restored, so only a deployment whose success
@@ -267,7 +304,7 @@ class DeploymentPipeline:
         cancellation. An error is logged rather than raised, since the
         deployment's own error is the one to report."""
         return await run_to_completion(
-            self._finish_now(session, deployment_id, reason, replacing)
+            self._finish_now(session, deployment_id, reason, replacing, undo_route)
         )
 
     async def _finish_now(
@@ -276,12 +313,13 @@ class DeploymentPipeline:
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
+        undo_route: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         try:
             while True:
                 try:
                     return await self._try_finish(
-                        session, deployment_id, reason, replacing
+                        session, deployment_id, reason, replacing, undo_route
                     )
                 except StaleDataError:
                     # Another writer changed the record meanwhile: read it again
@@ -296,6 +334,7 @@ class DeploymentPipeline:
         deployment_id: uuid.UUID,
         reason: str,
         replacing: uuid.UUID | None,
+        undo_route: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         # The error may have left the session's transaction unusable, and the
         # record may have changed: start again from the database
@@ -313,6 +352,10 @@ class DeploymentPipeline:
             await self._restore(
                 replacing, application.container_id if application else None
             )
+        if undo_route is not None and (
+            deployment is None or deployment.status != DeploymentStatus.SUCCESS
+        ):
+            await undo_route()
         if deployment is None or deployment.status in TERMINAL_STATUSES:
             return False
         # Read after the restore, which may take a while, so that a cancel
@@ -348,4 +391,20 @@ class DeploymentPipeline:
         except DockerError:
             logger.exception(
                 "The containers of application %s were not restored", application_id
+            )
+
+    async def _restore_route(
+        self, application_id: uuid.UUID, previous: Route | None
+    ) -> None:
+        """Gives an application back its `previous` route, or none if it had none.
+        A Caddy error is logged, so that the deployment still finishes; the next
+        successful deployment sets the route again."""
+        try:
+            if previous is None:
+                await self.caddy.remove_route(application_id)
+            else:
+                await self.caddy.add_route(previous)
+        except CaddyError:
+            logger.exception(
+                "The route of application %s was not restored", application_id
             )

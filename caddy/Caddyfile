@@ -2,6 +2,15 @@
 # The API sees paths without that prefix: /api/health reaches it as /health.
 # SITE_ADDRESS is the production URL on the server, and :8082 for
 # `make preview`.
+{
+	# Caddy's admin API, on a socket that only the api container shares, so
+	# neither the host's network nor a deployed application reaches it
+	admin unix//run/caddy-admin/admin.sock
+
+	# The port of plain HTTP. On any other, Caddy turns to HTTPS as soon as a
+	# route names a domain; `make preview` serves plain HTTP on 8082
+	http_port {$HTTP_PORT:80}
+}
 
 {$SITE_ADDRESS} {
 	handle_path /api/* {

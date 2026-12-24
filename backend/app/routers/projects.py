@@ -11,6 +11,7 @@ from app.models.applications import ApplicationModel
 from app.models.projects import ProjectModel
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectCreate, ProjectFields, ProjectResponse
+from app.services.caddy import CaddyService
 from app.utils.auth.shared import get_current_session
 from app.utils.deployments.in_progress import deployment_in_progress
 from app.utils.deployments.logs import deployment_log_uris, remove_logs
@@ -20,6 +21,7 @@ from app.utils.organizations.membership import (
     get_member_project,
 )
 from app.utils.organizations.roles import require_role
+from app.utils.routing.caddy import get_caddy_service, remove_routes
 from app.utils.text.slug_generator import generate_slug
 
 router = APIRouter()
@@ -117,6 +119,7 @@ async def delete(
         require_role(get_member_project, OrganizationRole.OWNER)
     ),
     db_session: AsyncSession = Depends(get_db_session),
+    caddy: CaddyService = Depends(get_caddy_service),
 ) -> None:
     if await deployment_in_progress(
         db_session, ApplicationModel.project_id == project_record.id
@@ -128,7 +131,15 @@ async def delete(
     log_uris = await deployment_log_uris(
         db_session, ApplicationModel.project_id == project_record.id
     )
+    application_ids = (
+        await db_session.scalars(
+            select(ApplicationModel.id).where(
+                ApplicationModel.project_id == project_record.id
+            )
+        )
+    ).all()
 
     await db_session.delete(project_record)
     await db_session.commit()
     remove_logs(log_uris)
+    await remove_routes(caddy, application_ids)

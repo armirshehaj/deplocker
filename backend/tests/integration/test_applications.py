@@ -31,7 +31,7 @@ async def test_list_applications(
             description=fake.sentence(),
             git_url=fake.url(),
             env_vars={"DB_USER": fake.user_name(), "DB_PASSWORD": fake.password()},
-            domain=fake.domain_name(),
+            domain=fake.unique.domain_name(),
         )
 
     response = await authenticated_client.get("/applications")
@@ -116,6 +116,80 @@ async def test_create_application_with_taken_name(
 
     response = await authenticated_client.post("/applications", json=payload)
     assert response.status_code == 409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("domain", ["*", "https://shop.example.com", "10.0.0.1"])
+async def test_create_and_update_application_with_a_malformed_domain(
+    authenticated_client: AsyncClient, application_create_test: Response, domain: str
+) -> None:
+    application = application_create_test.json()
+    payload = {
+        "project_id": application["project_id"],
+        "name": "Other",
+        "description": fake.sentence(),
+        "git_url": fake.url(),
+        "env_vars": {},
+        "domain": domain,
+    }
+
+    response = await authenticated_client.post("/applications", json=payload)
+    assert response.status_code == 422
+
+    response = await authenticated_client.patch(
+        f"/applications/{application['id']}", json={"domain": domain}
+    )
+    assert response.status_code == 422
+
+
+# The second is the existing application's domain in another case
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "domain", ["deplocker-api.armir.dev", "Deplocker-API.armir.dev"]
+)
+async def test_create_application_with_taken_domain(
+    authenticated_client: AsyncClient, application_create_test: Response, domain: str
+) -> None:
+    payload = {
+        "project_id": application_create_test.json()["project_id"],
+        "name": "Other",
+        "description": fake.sentence(),
+        "git_url": fake.url(),
+        "env_vars": {},
+        "domain": domain,
+    }
+
+    response = await authenticated_client.post("/applications", json=payload)
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "The domain 'deplocker-api.armir.dev' is already taken by another application!"
+    )
+
+
+@pytest.mark.anyio
+async def test_update_application_to_taken_domain(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    application_factory: Callable,
+) -> None:
+    other_application = await application_factory(
+        name="Other",
+        description=fake.sentence(),
+        git_url=fake.url(),
+        env_vars={},
+        domain="other.deplocker.com",
+    )
+    other_application_id = other_application.json()["id"]
+
+    response = await authenticated_client.patch(
+        f"/applications/{other_application_id}",
+        json={"domain": application_create_test.json()["domain"]},
+    )
+    assert response.status_code == 409
+    assert "domain" in response.json()["detail"]
+
+    response = await authenticated_client.get(f"/applications/{other_application_id}")
+    assert response.json()["domain"] == "other.deplocker.com"
 
 
 @pytest.mark.anyio

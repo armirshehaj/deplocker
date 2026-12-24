@@ -1,9 +1,18 @@
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Generator,
+)
+from http import HTTPStatus
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import aiodocker
 import fakeredis
+import httpx
 import pytest
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
@@ -11,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.cache import redis
+from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.main import app
 from app.models import (
@@ -25,10 +35,15 @@ from app.schemas.applications import ApplicationResponse
 from app.schemas.deployments import DeploymentStatus
 from app.schemas.organizations import OrganizationRole
 from app.schemas.projects import ProjectResponse
+from app.services.caddy import ROUTES_PATH
 from app.services.deployment_runner import DeploymentRunner
+from app.services.docker import DockerService
 from app.utils.auth.deplocker_auth import generate_jwt
 from app.utils.deployments.runner import get_deployment_runner
+from app.utils.docker.names import ContainerRole, container_name
+from app.utils.routing.caddy import get_caddy_service
 from tests.database import TEST_DB_URL
+from tests.deployment_fakes import FakeCaddyService
 
 AUTH_TEST_USER = {
     "username": "test_user",
@@ -374,8 +389,68 @@ def deployment_runner() -> Generator[MagicMock, None, None]:
     app.dependency_overrides.pop(get_deployment_runner, None)
 
 
+@pytest.fixture(autouse=True)
+def fake_caddy() -> Generator[FakeCaddyService, None, None]:
+    """Stands in for the API's Caddy service, which its lifespan creates."""
+    caddy = FakeCaddyService()
+    app.dependency_overrides[get_caddy_service] = lambda: caddy
+    yield caddy
+    app.dependency_overrides.pop(get_caddy_service, None)
+
+
 @pytest.fixture()
 async def docker() -> AsyncGenerator[aiodocker.Docker, None]:
     """A client of the host's Docker daemon, closed after the test."""
     async with docker_client() as client:
         yield client
+
+
+@pytest.fixture
+async def application_id(docker: aiodocker.Docker) -> AsyncIterator[uuid.UUID]:
+    """An application's id, whose containers in every role are removed after the
+    test."""
+    identifier = uuid.uuid4()
+    yield identifier
+    for role in ContainerRole:
+        container = docker.containers.container(container_name(identifier, role))
+        try:
+            await container.delete(force=True)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+
+
+@pytest.fixture
+async def build(
+    docker: aiodocker.Docker, tmp_path: Path
+) -> AsyncIterator[Callable[[str], Awaitable[str]]]:
+    """Builds a Dockerfile, given as text, into an image for the test and returns
+    the image's tag. The images are removed afterwards."""
+    tags: list[str] = []
+
+    async def build_image(dockerfile: str) -> str:
+        context = tmp_path / f"context-{len(tags)}"
+        context.mkdir()
+        (context / "Dockerfile").write_text(dockerfile)
+        tag = f"deplocker-test-{uuid.uuid4().hex[:12]}"
+        await DockerService(docker).build_image(context, context / "Dockerfile", tag)
+        tags.append(tag)
+        return tag
+
+    yield build_image
+    for tag in tags:
+        try:
+            await docker.images.delete(tag, force=True)
+        except aiodocker.DockerError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+
+
+@pytest.fixture
+async def caddy() -> AsyncIterator[httpx.AsyncClient]:
+    """A client of Caddy's admin API, whose routes are put back after the
+    test."""
+    async with caddy_client() as client:
+        before = (await client.get(ROUTES_PATH)).json()
+        yield client
+        (await client.patch(ROUTES_PATH, json=before)).raise_for_status()

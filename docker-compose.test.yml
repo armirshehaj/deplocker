@@ -21,6 +21,8 @@ services:
     volumes:
       # The host's Docker daemon, which the Docker service's tests build and run on
       - /var/run/docker.sock:/var/run/docker.sock
+      # The socket of Caddy's admin API, which the Caddy service's tests call
+      - caddy_admin:/run/caddy-admin
     networks:
       - default
       - deplocker-net
@@ -76,6 +78,8 @@ services:
     depends_on:
       ci-postgres:
         condition: service_healthy
+      caddy:
+        condition: service_healthy
 
   ci-postgres:
     image: postgres:18.1
@@ -95,8 +99,31 @@ services:
       retries: 5
       start_period: 10s
 
+  # Runs the platform's own Caddyfile, whose site the tests' routes sit beside.
+  # The web app and the API behind that site are not part of this stack
+  caddy:
+    image: caddy:2.11
+    environment:
+      SITE_ADDRESS: ":8082"
+      HTTP_PORT: "8082"
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy_admin:/run/caddy-admin
+    networks:
+      - default
+      - deplocker-net
+    healthcheck:
+      test: ["CMD", "curl", "-fso", "/dev/null", "--unix-socket", "/run/caddy-admin/admin.sock",
+             "http://localhost/config/"]
+      interval: 1s
+      timeout: 5s
+      retries: 10
+
 networks:
   # Unlike the dev stack's, named per project: the migrations check runs this
   # file under a project name of its own, and neither stack may remove the
   # other's network
   deplocker-net: {}
+
+volumes:
+  caddy_admin:

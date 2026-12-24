@@ -51,12 +51,22 @@ it starts, so you can follow it as it goes:
 Once the new version accepts connections, the switch hands it the application's
 name in two renames: the version that serves steps aside as
 `deplocker-app-<application-id>-previous`, then the new version becomes
-`deplocker-app-<application-id>`. The deployment records `success`, and in the
-same database transaction the application records the container it now runs.
-Last, the previous version is stopped and removed.
+`deplocker-app-<application-id>`. Caddy then routes the application's domain to
+its port. The deployment records `success`, and in the same database
+transaction the application records the container it now runs, with the domain
+and port it is routed by. Last, the previous version is stopped and removed.
+
+The application answers on its domain, through Caddy. A changed domain or port
+takes effect with the next deployment, which removes the old route. Caddy keeps
+the routes in memory, so the API compares them with the applications' records as
+it starts and every 10 seconds, and puts back those a restart of Caddy dropped.
+
+In development Caddy listens on port 8082, and browsers resolve every name under
+`localhost` to your machine, so an application with the domain `shop.localhost`
+answers at <http://shop.localhost:8082>.
 
 An application's container publishes no port on the host. It joins the
-`deplocker-net` network, where the API and the other deployed applications
+`deplocker-net` network, where Caddy, the API and the other deployed applications
 reach it by its name, `deplocker-app-<application-id>`; every deployed
 application shares that network, whichever organization owns it. An
 application has one deployment in progress at a time, and a request for another
@@ -69,15 +79,15 @@ at once with its record, and `GET /deployments/{id}` shows how far it has come.
 says when the log is `complete`.
 
 When a phase fails, the deployment records `failed`, with the reason in its
-`error_message`: the error of the Git or Docker step, such as a branch that
-does not exist or a new version that exited. A failed build's own diagnosis is
+`error_message`: the error of the Git, Docker or Caddy step, such as a branch
+that does not exist or a new version that exited. A failed build's own diagnosis is
 in the log. The deployment then removes its workspace, where the repository was
 cloned, and the new version it started; the image it built stays on the server.
 The application's record stays as it was, and the version it names keeps
 serving, so an application whose first deployment fails stays `created`. Should
 the switch itself fail, or the success fail to be recorded after it, the
-version that served takes its name back. Two things can leave a redeploy's
-containers under the wrong names instead: a crash in the middle of its switch,
+version that served takes its name and its route back. Two things can leave a
+redeploy's containers under the wrong names instead: a crash in the middle of its switch,
 and a Docker daemon that stops answering before the name is given back. The
 next deployment then gives the name back to the version the application's
 record names and removes the others, and after a crash, so does the API as it
@@ -163,11 +173,12 @@ flowchart LR
     api --> postgres
     api --> redis
     api -->|builds and runs applications| daemon
+    api -.->|admin API, over a socket| caddy
 ```
 
 | Service | Role | Host port |
 | --- | --- | --- |
-| `caddy` | Hands each request to the right container: those under `/api` to `api`, the rest to `ui`. In production it is the server's web server and holds the domain's certificate | `8082` in development; `80`, `443` in production |
+| `caddy` | Hands each request to the right container: a deployed application's domain to that application, and on the platform's own address those under `/api` to `api`, the rest to `ui`. In production it is the server's web server and holds the domain's certificate | `8082` in development; `80`, `443` in production |
 | `api` | The REST API ([FastAPI](https://fastapi.tiangolo.com/)) | `127.0.0.1:8080`, in development only |
 | `ui` | The web app (React, Vite, Tailwind), served by nginx | None; reached through `caddy` |
 | `postgres` | The main database | `5435`, in development only |
@@ -181,10 +192,9 @@ The backend's inner workings are described in
 
 Like Dokploy with Traefik, Deplocker brings its own web server: deploying the
 stack hands Caddy ports 80 and 443, and with them every request that reaches
-the server. Today Caddy serves one site: the web app, with the API under
-`/api`. It was chosen for what the server will carry next. Every application on
-Deplocker has a domain of its own, and that domain alone decides which
-application a request is for. The web server in front must keep a valid
+the server. It serves the web app, with the API under `/api`, and the deployed
+applications. Every application on Deplocker has a domain of its own, and that
+domain alone decides which application a request is for. The web server in front must keep a valid
 certificate for every one of those domains, and pick up a new route the moment
 a deployment needs it, without a restart.
 
@@ -211,6 +221,12 @@ The two usual alternatives fall short on the second point:
 - **nginx** takes changes only by rewriting its files and reloading; an API
   that changes upstreams at runtime is a feature of the commercial NGINX Plus.
   Its certificates come from a separate tool or module, set up alongside it.
+
+Whoever reaches the admin API can rewrite every route, so it listens on no
+network at all. It answers on a Unix socket, a file on a volume that only the
+`caddy` and `api` containers mount. Caddy shares `deplocker-net` with the
+deployed applications, which lets it reach each one by its container name, and
+leaves them no way to its admin API.
 
 ### Why the Docker socket
 
@@ -404,7 +420,8 @@ gh variable delete CI_RUNNER                   # build and test on GitHub's runn
 succeeded on the production server. It restarts the stack on the images `ci` built from the same commit
 on the same machine, then gives the API up to three minutes to report healthy,
 failing the job otherwise. Last, it reloads Caddy with the commit's Caddyfile,
-which Caddy applies without a restart.
+which Caddy applies without a restart, and puts the deployed applications'
+routes back, since the reload drops them.
 
 No application secret passes through the workflow: the server's configuration
 lives in `/etc/deplocker/.env`, written by hand. Its `PROD_FRONTEND_URL` is also

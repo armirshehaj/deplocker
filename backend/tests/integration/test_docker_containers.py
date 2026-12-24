@@ -2,9 +2,8 @@ import asyncio
 import contextlib
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from http import HTTPStatus
-from pathlib import Path
 from typing import Any
 
 import aiodocker
@@ -75,47 +74,6 @@ CMD ["sleep", "300"]
 """
 
 LIMITS = ResourceLimits(memory_mb=64, cpus=0.5)
-
-
-@pytest.fixture
-async def application_id(docker: aiodocker.Docker) -> AsyncIterator[uuid.UUID]:
-    """An application's id, whose containers in every role are removed after the
-    test."""
-    identifier = uuid.uuid4()
-    yield identifier
-    for role in ContainerRole:
-        container = docker.containers.container(container_name(identifier, role))
-        try:
-            await container.delete(force=True)
-        except aiodocker.DockerError as error:
-            if error.status != HTTPStatus.NOT_FOUND:
-                raise
-
-
-@pytest.fixture
-async def build(
-    docker: aiodocker.Docker, tmp_path: Path
-) -> AsyncIterator[Callable[[str], Awaitable[str]]]:
-    """Builds a Dockerfile, given as text, into an image for the test and returns
-    the image's tag. The images are removed afterwards."""
-    tags: list[str] = []
-
-    async def build_image(dockerfile: str) -> str:
-        context = tmp_path / f"context-{len(tags)}"
-        context.mkdir()
-        (context / "Dockerfile").write_text(dockerfile)
-        tag = f"deplocker-test-{uuid.uuid4().hex[:12]}"
-        await DockerService(docker).build_image(context, context / "Dockerfile", tag)
-        tags.append(tag)
-        return tag
-
-    yield build_image
-    for tag in tags:
-        try:
-            await docker.images.delete(tag, force=True)
-        except aiodocker.DockerError as error:
-            if error.status != HTTPStatus.NOT_FOUND:
-                raise
 
 
 @pytest.fixture

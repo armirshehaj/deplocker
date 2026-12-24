@@ -1,9 +1,9 @@
-# Development stack for the whole project. The `ui` and `caddy` services sit
-# behind a profile, so a bare `docker compose up` brings up the backend only. In
-# production, docker-compose.prod.yml puts Caddy on the production domain, over
-# HTTPS.
+# Development stack for the whole project. The `ui` service sits behind a
+# profile, so a bare `docker compose up` brings up the backend, with the Caddy
+# that routes domains to the deployed applications. In production,
+# docker-compose.prod.yml puts Caddy on the production domain, over HTTPS.
 #
-#   docker compose up                        # backend
+#   docker compose up                        # backend + caddy
 #   docker compose --profile frontend up -d  # backend + ui + caddy
 name: deplocker
 
@@ -30,6 +30,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Each deployment's build output, kept when api is recreated
       - deployment_logs:/var/lib/deplocker/deployment-logs
+      # The socket of Caddy's admin API
+      - caddy_admin:/run/caddy-admin
     networks:
       - default
       - deplocker-net
@@ -96,8 +98,8 @@ services:
       retries: 5
       start_period: 15s
 
-  # Frontend services, not started by a bare `docker compose up`; enable with
-  # --profile frontend
+  # The web app's production build, not started by a bare `docker compose up`;
+  # enable with --profile frontend
   ui:
     profiles: ["frontend"]
     build: ./frontend
@@ -106,19 +108,28 @@ services:
     container_name: deplocker-ui
     restart: always
 
+  # Serves the deployed applications on their domains, and the web app and the
+  # API at one address
   caddy:
-    profiles: ["frontend"]
     image: caddy:2.11
     container_name: deplocker_caddy
     environment:
-      # Site address for caddy/Caddyfile
+      # Site address and plain-HTTP port for caddy/Caddyfile
       SITE_ADDRESS: ":8082"
+      HTTP_PORT: "8082"
     ports:
-      # The production build of the web app and the API, at localhost:8082
+      # The deployed applications, each on its own domain, and at
+      # localhost:8082 the API and the web app's production build
       # (`make preview`)
       - "8082:8082"
     volumes:
       - ./caddy:/etc/caddy:ro
+      # Holds the admin API's socket, shared with api alone
+      - caddy_admin:/run/caddy-admin
+    networks:
+      - default
+      # Where Caddy reaches the deployed applications by container name
+      - deplocker-net
 
 networks:
   # The network the deployed applications join. Its fixed name, without the
@@ -130,3 +141,4 @@ volumes:
   pgdata:
   redis_data:
   deployment_logs:
+  caddy_admin:
