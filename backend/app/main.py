@@ -10,7 +10,7 @@ from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.core.migrations import ensure_schema_is_current
 from app.logging_conf.setup import setup_logging
-from app.middlewares.logging_handler import LoggingMiddleware
+from app.middlewares.logging_handler import LoggingMiddleware, answer_unhandled_error
 from app.routers import (
     applications_router,
     auth_router,
@@ -68,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, object], None]:
 app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(LoggingMiddleware)
+app.add_exception_handler(Exception, answer_unhandled_error)
 
 
 app.include_router(projects_router, prefix="/projects", tags=["Projects router"])

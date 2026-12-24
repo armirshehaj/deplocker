@@ -244,6 +244,19 @@ async def test_only_a_member_of_the_organization_connects(
         assert refused.value.response.status_code == expected
 
 
+async def test_the_answer_to_a_handshake_carries_a_request_id(
+    api: LiveApi, cookie: str, committed_deployment_id: uuid.UUID
+) -> None:
+    async with api.follow(committed_deployment_id, cookie) as connection:
+        assert connection.response is not None
+        assert connection.response.headers["X-Request-ID"]
+
+    with pytest.raises(InvalidStatus) as refused:
+        async with api.follow(committed_deployment_id, cookie=None):
+            pass
+    assert refused.value.response.headers["X-Request-ID"]
+
+
 @pytest.mark.parametrize("origin", ["https://shop.deplocker.com", "null"])
 async def test_a_page_of_another_site_is_refused(
     api: LiveApi, cookie: str, committed_deployment_id: uuid.UUID, origin: str

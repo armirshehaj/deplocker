@@ -435,6 +435,18 @@ the address Caddy serves, so its domain needs a DNS record pointing at the
 server, and no other program on it may hold ports 80 and 443. `PROD_PUBLIC_URL`,
 the API's address, is that same URL followed by `/api`.
 
+**Reading the API's log.** `docker logs deplocker-api` shows one JSON object per
+line. Every answer of the API carries an `X-Request-ID` header, and the lines
+logged for that request hold the same value as `request_id`, so the header of a
+failed request finds them:
+
+```sh
+docker logs deplocker-api 2>&1 | grep <request-id>
+```
+
+The lines logged while a deployment runs hold its id as `deployment_id`, and the
+`request_id` of the request that started it.
+
 ---
 
 ## License

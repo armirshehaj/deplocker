@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.logging_conf.context import deployment_context
 from app.models.applications import ApplicationModel
 from app.models.deployments import DeploymentModel
 from app.schemas.applications import AppStatus
@@ -214,13 +215,14 @@ class DeploymentPipeline:
                     DeploymentStatus.DEPLOYING,
                     DeploymentStatus.HEALTH_CHECKING,
                 )
-                if await self._finish(
-                    session,
-                    deployment_id,
-                    INTERRUPTED,
-                    application_id if replacing else None,
-                ):
-                    finished += 1
+                with deployment_context(deployment_id):
+                    if await self._finish(
+                        session,
+                        deployment_id,
+                        INTERRUPTED,
+                        application_id if replacing else None,
+                    ):
+                        finished += 1
             return finished
 
     async def _stop_requested(self, deployment_id: uuid.UUID) -> bool:
