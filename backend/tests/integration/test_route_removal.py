@@ -72,7 +72,4 @@ async def test_an_application_is_deleted_without_caddy(
     assert (
         await authenticated_client.get(f"/applications/{application_id}")
     ).status_code == 404
-    assert (
-        f"The route of deleted application {application_id} was not removed"
-        in caplog.text
-    )
+    assert f"The route of application {application_id} was not removed" in caplog.text

@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -26,6 +26,7 @@ from app.utils.deployments.logs import DeploymentLogWriter, log_path, log_size
 from app.utils.deployments.transitions import TERMINAL_STATUSES
 from app.utils.deployments.workspace import deployment_workspace
 from app.utils.docker.names import ContainerRole, image_tag
+from app.utils.routing.caddy import remove_routes
 
 logger = logging.getLogger(__name__)
 
@@ -251,15 +252,34 @@ class DeploymentPipeline:
         with every change pending in the session, unless its record asks it to
         stop, which raises StopRequestedError. The row stays locked from that
         check to the commit, so a cancel requested during the switch waits, then
-        finds the deployment finished."""
+        finds the deployment finished. An application still routed by the domain,
+        which it gave up without deploying since, loses its route."""
         if await stop_requested(session, deployment.id, lock=True):
             raise StopRequestedError(f"Deployment {deployment.id} was asked to stop")
+        # The domain may have changed, and gone to another application, since the
+        # deployment started; the lock keeps it as it is until the commit. The port
+        # stays the one the new version was checked on
+        await session.refresh(application, ["domain"], with_for_update=True)
         await self.docker.switch_to_next(application.id)
         await self.caddy.add_route(
             Route(application.id, application.domain, application.port)
         )
+        displaced = (
+            await session.scalars(
+                update(ApplicationModel)
+                .where(
+                    ApplicationModel.routed_domain == application.domain,
+                    ApplicationModel.id != application.id,
+                )
+                .values(routed_domain=None, routed_port=None)
+                .returning(ApplicationModel.id)
+            )
+        ).all()
+        application.routed_domain = application.domain
+        application.routed_port = application.port
         deployment.status = DeploymentStatus.SUCCESS
         await session.commit()
+        await remove_routes(self.caddy, displaced)
 
     async def _finish(
         self,

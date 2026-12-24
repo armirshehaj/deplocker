@@ -200,6 +200,10 @@ class FakeCaddyService(CaddyService):
         self._reach()
         return self.routes.get(application_id)
 
+    async def list_routes(self) -> list[Route]:
+        self._reach()
+        return list(self.routes.values())
+
     async def add_route(self, route: Route) -> None:
         self._reach()
         self.routes[route.application_id] = route

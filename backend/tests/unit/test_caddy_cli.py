@@ -29,6 +29,7 @@ def test_add_with_a_malformed_domain() -> None:
         ],
         ["remove", "0b3e9c4e-5f1a-4c2b-9d7e-8a6f5b4c3d2e"],
         ["routes"],
+        ["sync"],
     ],
 )
 def test_command_without_caddy(

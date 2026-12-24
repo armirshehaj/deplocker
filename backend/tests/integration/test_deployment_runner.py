@@ -95,7 +95,7 @@ async def test_shutdown_waits_until_each_running_deployment_has_stopped() -> Non
 async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    started = asyncio.Event()
+    started, syncing = asyncio.Event(), asyncio.Event()
     events = []
 
     @asynccontextmanager
@@ -112,6 +112,14 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
         finally:
             events.append("deployment stopped")
 
+    async def sync_until_cancelled(*arguments: object) -> None:
+        syncing.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("route sync stopped")
+
+    monkeypatch.setattr("app.main.keep_routes_synced", sync_until_cancelled)
     monkeypatch.setattr("app.main.ensure_schema_is_current", AsyncMock())
     monkeypatch.setattr("app.main.docker_client", recorded_client)
     monkeypatch.setattr(
@@ -135,9 +143,11 @@ async def test_the_lifespan_fails_interrupted_deployments_and_stops_running_ones
         runner = get_deployment_runner(request)
         runner.start(uuid.uuid4())
         await started.wait()
+        await syncing.wait()
 
     assert events == [
         "interrupted deployments finished",
         "deployment stopped",
+        "route sync stopped",
         "Docker client closed",
     ]

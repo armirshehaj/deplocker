@@ -219,6 +219,8 @@ async def test_a_deployment_runs_from_pending_to_success(
     assert application.status == AppStatus.RUNNING
     assert application.container_id == container.id
     assert application.image_tag == tag
+    assert application.routed_domain == committed_application.domain
+    assert application.routed_port == committed_application.port
     # now() is the time its transaction started, the same for both records when
     # one transaction writes them
     assert application.last_deployed_at == deployment.completed_at
@@ -246,6 +248,79 @@ async def test_a_changed_domain_and_port_are_routed_by_the_next_deployment(
             committed_application.port,
         )
     ]
+
+
+async def test_a_domain_and_port_changed_during_a_deployment(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    port = committed_application.port
+    gate = Gate(DeploymentStatus.HEALTH_CHECKING)
+    caddy = FakeCaddyService()
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), FakeDockerService(gate), caddy
+    )
+    execution = asyncio.create_task(
+        pipeline.execute(
+            await new_deployment(committed_session_factory, committed_application.id)
+        )
+    )
+    async with asyncio.timeout(5):
+        await gate.reached.wait()
+        async with committed_session_factory() as session:
+            application = await session.get_one(
+                ApplicationModel, committed_application.id
+            )
+            application.domain = "moved.deplocker.com"
+            application.port = 9000
+            await session.commit()
+        gate.opened.set()
+        await execution
+
+    # The former domain may belong to another application by now, and the new
+    # version was checked on the former port
+    route = Route(committed_application.id, "moved.deplocker.com", port)
+    assert list(caddy.routes.values()) == [route]
+    recorded = await read_application(
+        committed_session_factory, committed_application.id
+    )
+    assert (recorded.routed_domain, recorded.routed_port) == (route.domain, port)
+    assert recorded.port == 9000
+
+
+async def test_a_domain_moves_to_the_application_that_deploys_with_it(
+    committed_session_factory: async_sessionmaker[AsyncSession],
+    committed_application: ApplicationModel,
+) -> None:
+    domain = committed_application.domain
+    async with committed_session_factory() as session:
+        # Went live with the domain, then gave it up without deploying since
+        former = ApplicationModel(
+            project_id=committed_application.project_id,
+            name="Former storefront",
+            slug="former-storefront",
+            description="The shop's former website.",
+            git_url="https://github.com/deployer/former-storefront",
+            env_vars={},
+            domain="former.deplocker.com",
+            routed_domain=domain,
+            routed_port=8000,
+        )
+        session.add(former)
+        await session.commit()
+    caddy = FakeCaddyService(Route(former.id, domain, 8000))
+    pipeline = DeploymentPipeline(
+        committed_session_factory, FakeGitService(), FakeDockerService(), caddy
+    )
+
+    await pipeline.execute(
+        await new_deployment(committed_session_factory, committed_application.id)
+    )
+
+    assert list(caddy.routes) == [committed_application.id]
+    former = await read_application(committed_session_factory, former.id)
+    assert former.routed_domain is None
+    assert former.routed_port is None
 
 
 async def test_a_deployment_without_caddy_fails_and_starts_no_container(

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from app.services.deployment_pipeline import DeploymentPipeline
 from app.services.deployment_runner import DeploymentRunner
 from app.services.docker import DockerService
 from app.services.git import GitService
+from app.utils.routing.sync import keep_routes_synced
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -49,12 +51,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, object], None]:
         if interrupted := await pipeline.finish_interrupted_deployments():
             logger.info("Finished %d deployments left unfinished", interrupted)
         runner = DeploymentRunner(pipeline)
+        syncing = asyncio.create_task(keep_routes_synced(async_session, caddy))
         # Requests read them from their state, through get_deployment_runner and
         # get_caddy_service
         yield {"deployment_runner": runner, "caddy": caddy}
 
         # Before the Docker and Caddy clients and the database connections close
         await runner.shutdown()
+        syncing.cancel()
+        await asyncio.gather(syncing, return_exceptions=True)
 
     await async_engine.dispose()
     await redis.client.aclose()

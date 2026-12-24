@@ -18,12 +18,12 @@ def get_caddy_service(request: Request) -> CaddyService:
 async def remove_routes(
     caddy: CaddyService, application_ids: Iterable[uuid.UUID]
 ) -> None:
-    """Removes the routes of applications that were deleted. A Caddy error is
-    logged, since the applications are gone whatever becomes of their routes."""
+    """Removes the routes of applications whose records no longer name one. A
+    Caddy error is logged, and the next sync removes the route."""
     for application_id in application_ids:
         try:
             await caddy.remove_route(application_id)
         except CaddyError:
             logger.exception(
-                "The route of deleted application %s was not removed", application_id
+                "The route of application %s was not removed", application_id
             )

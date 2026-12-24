@@ -34,4 +34,8 @@ def setup_logging() -> logging.Logger:
     # in app/logs/ included, so every such line would trigger another
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
 
+    # httpx logs each request at INFO, and the route sync sends Caddy one every few
+    # seconds
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
     return root_logger

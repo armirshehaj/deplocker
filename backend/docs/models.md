@@ -50,6 +50,8 @@ erDiagram
     INTEGER memory_limit_mb
     VARCHAR(255) name
     INTEGER port
+    VARCHAR(255) routed_domain UK "nullable"
+    INTEGER routed_port "nullable"
     VARCHAR(100) slug
     ENUM status
     DATETIME updated_at "nullable"
@@ -237,6 +239,12 @@ transaction that records its success, as its new container takes the
 application's name. A deployment that fails, is cancelled or is interrupted
 leaves the application as it was: the container the record names keeps
 serving, and an application whose first deployment fails stays `created`.
+
+`routed_domain` and `routed_port` are the domain and port the running container
+is routed by, recorded in that same transaction. They differ from `domain` and
+`port` once those change, until the next deployment applies the change. Caddy's
+routes are restored from them. A domain routes to one application: one that
+goes live with a domain takes it from the application still routed by it.
 
 Deleting an application deletes its deployments, and its domain no longer leads
 to it. An application with a deployment in progress is not deleted until that

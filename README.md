@@ -53,12 +53,15 @@ name in two renames: the version that serves steps aside as
 `deplocker-app-<application-id>-previous`, then the new version becomes
 `deplocker-app-<application-id>`. Caddy then routes the application's domain to
 its port. The deployment records `success`, and in the same database
-transaction the application records the container it now runs. Last, the
-previous version is stopped and removed.
+transaction the application records the container it now runs, with the domain
+and port it is routed by. Last, the previous version is stopped and removed.
 
 The application answers on its domain, through Caddy. A changed domain or port
-takes effect with the next deployment, which removes the old route. In
-development Caddy listens on port 8082, and browsers resolve every name under
+takes effect with the next deployment, which removes the old route. Caddy keeps
+the routes in memory, so the API compares them with the applications' records as
+it starts and every 10 seconds, and puts back those a restart of Caddy dropped.
+
+In development Caddy listens on port 8082, and browsers resolve every name under
 `localhost` to your machine, so an application with the domain `shop.localhost`
 answers at <http://shop.localhost:8082>.
 
@@ -414,7 +417,8 @@ gh variable delete CI_RUNNER                   # build and test on GitHub's runn
 succeeded on the production server. It restarts the stack on the images `ci` built from the same commit
 on the same machine, then gives the API up to three minutes to report healthy,
 failing the job otherwise. Last, it reloads Caddy with the commit's Caddyfile,
-which Caddy applies without a restart.
+which Caddy applies without a restart, and puts the deployed applications'
+routes back, since the reload drops them.
 
 No application secret passes through the workflow: the server's configuration
 lives in `/etc/deplocker/.env`, written by hand. Its `PROD_FRONTEND_URL` is also

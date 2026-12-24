@@ -1,7 +1,7 @@
 # Development stack for the whole project. The `ui` service sits behind a
 # profile, so a bare `docker compose up` brings up the backend, with the Caddy
-# that routes domains to the deployed applications. In production, docker-compose.prod.yml puts Caddy on the production domain, over
-# HTTPS.
+# that routes domains to the deployed applications. In production,
+# docker-compose.prod.yml puts Caddy on the production domain, over HTTPS.
 #
 #   docker compose up                        # backend + caddy
 #   docker compose --profile frontend up -d  # backend + ui + caddy
