@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request, status
+from fastapi.requests import HTTPConnection  # noqa: TC002 - FastAPI reads it at runtime
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
@@ -79,8 +80,9 @@ async def _login_response[R: (JSONResponse, RedirectResponse)](
     return response
 
 
-async def get_current_session(request: Request) -> dict[str, Any]:
-    session_id = request.cookies.get("session_id")
+async def get_current_session(connection: HTTPConnection) -> dict[str, Any]:
+    """The session whose cookie a request, or a WebSocket's handshake, carries."""
+    session_id = connection.cookies.get("session_id")
 
     if not session_id:
         raise HTTPException(

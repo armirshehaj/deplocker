@@ -10,7 +10,7 @@ from app.core.caddy import caddy_client
 from app.core.docker import docker_client
 from app.core.migrations import ensure_schema_is_current
 from app.logging_conf.setup import setup_logging
-from app.middlewares.logging_handler import LoggingMiddleware
+from app.middlewares.logging_handler import LoggingMiddleware, answer_unhandled_error
 from app.routers import (
     applications_router,
     auth_router,
@@ -52,9 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, object], None]:
             logger.info("Finished %d deployments left unfinished", interrupted)
         runner = DeploymentRunner(pipeline)
         syncing = asyncio.create_task(keep_routes_synced(async_session, caddy))
-        # Requests read them from their state, through get_deployment_runner and
-        # get_caddy_service
-        yield {"deployment_runner": runner, "caddy": caddy}
+        # Requests read them from their state, through get_deployment_runner,
+        # get_docker_service and get_caddy_service
+        yield {"deployment_runner": runner, "docker": docker, "caddy": caddy}
 
         # Before the Docker and Caddy clients and the database connections close
         await runner.shutdown()
@@ -68,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, object], None]:
 app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(LoggingMiddleware)
+app.add_exception_handler(Exception, answer_unhandled_error)
 
 
 app.include_router(projects_router, prefix="/projects", tags=["Projects router"])

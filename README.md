@@ -76,7 +76,12 @@ Over the API, `POST /applications/{id}/deploy` starts a deployment and answers
 at once with its record, and `GET /deployments/{id}` shows how far it has come.
 `GET /deployments/{id}/logs?offset=N` returns the lines of its log after byte
 `N`, starting from 0: each answer gives the `next_offset` to ask from next, and
-says when the log is `complete`.
+says when the log is `complete`. To watch a build as it runs, open a WebSocket
+at `/deployments/{id}/logs/live`, which takes the same offset: it sends the
+lines so far, then each new one, and closes when the deployment has finished.
+`GET /applications/{id}/stats` returns what a running application uses: how many
+CPUs, how much memory, and how much it has received and sent since its container
+started.
 
 When a phase fails, the deployment records `failed`, with the reason in its
 `error_message`: the error of the Git, Docker or Caddy step, such as a branch
@@ -140,7 +145,8 @@ Took        3.5s
 ```
 
 `deplocker deployments show`, `logs` and `cancel` read a deployment's record,
-read its log and cancel it, given its id. `deplocker deployments restore`,
+read its log and cancel it, given its id, and `logs --follow` prints the lines
+as the build writes them. `deplocker deployments restore`,
 given an application's id, brings its containers back to the one its record
 names, as each deployment does before it starts the new version; it refuses
 while a deployment of the application is in progress. When the API starts, it
@@ -428,6 +434,18 @@ lives in `/etc/deplocker/.env`, written by hand. Its `PROD_FRONTEND_URL` is also
 the address Caddy serves, so its domain needs a DNS record pointing at the
 server, and no other program on it may hold ports 80 and 443. `PROD_PUBLIC_URL`,
 the API's address, is that same URL followed by `/api`.
+
+**Reading the API's log.** `docker logs deplocker-api` shows one JSON object per
+line. Every answer of the API carries an `X-Request-ID` header, and the lines
+logged for that request hold the same value as `request_id`, so the header of a
+failed request finds them:
+
+```sh
+docker logs deplocker-api 2>&1 | grep <request-id>
+```
+
+The lines logged while a deployment runs hold its id as `deployment_id`, and the
+`request_id` of the request that started it.
 
 ---
 

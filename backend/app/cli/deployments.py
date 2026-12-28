@@ -23,7 +23,7 @@ from app.utils.cli.commands import async_command
 from app.utils.cli.database import database_session_factory
 from app.utils.deployments.in_progress import deployment_in_progress
 from app.utils.deployments.logs import InvalidLogOffsetError
-from app.utils.deployments.progress import follow_deployment
+from app.utils.deployments.progress import follow_deployment, follow_log
 from app.utils.docker.names import container_name
 
 app = typer.Typer(
@@ -235,6 +235,15 @@ async def logs(
             "previous call printed.",
         ),
     ] = 0,
+    follow: Annotated[
+        bool,
+        typer.Option(
+            "--follow",
+            "-f",
+            help="Go on printing the lines as the build writes them, until the "
+            "deployment has finished.",
+        ),
+    ] = False,
 ) -> None:
     """Print a deployment's log after an offset, as a client reading it gets it,
     then the offset the next read starts from."""
@@ -247,15 +256,16 @@ async def logs(
             typer.secho(f"No deployment {deployment_id}", fg=typer.colors.RED, err=True)
             raise typer.Exit(1)
         try:
-            lines, next_offset = await DeploymentService(session).read_log(
-                deployment, offset
-            )
+            async for read in follow_log(session, deployment_id, offset):
+                for line in read.lines:
+                    logged_at = line.logged_at.time().isoformat(timespec="milliseconds")
+                    typer.echo(f"{logged_at}  {line.line}")
+                offset = read.next_offset
+                if not follow:
+                    break
         except InvalidLogOffsetError as error:
             typer.secho(str(error), fg=typer.colors.RED, err=True)
             raise typer.Exit(1) from error
 
-    for line in lines:
-        logged_at = line.logged_at.time().isoformat(timespec="milliseconds")
-        typer.echo(f"{logged_at}  {line.line}")
     typer.echo()
-    typer.echo(f"Next offset {next_offset}")
+    typer.echo(f"Next offset {offset}")

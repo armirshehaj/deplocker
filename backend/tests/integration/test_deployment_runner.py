@@ -66,6 +66,35 @@ async def test_the_error_of_a_failed_deployment_is_logged(
     assert "The disk is full" in caplog.text
 
 
+async def test_the_lines_logged_during_a_deployment_carry_its_id(
+    log_records: list[logging.LogRecord],
+) -> None:
+    async def deploy(deployment_id: uuid.UUID) -> None:
+        # In a task of its own, as the pipeline's cleanup is
+        await asyncio.create_task(report())
+
+    async def report() -> None:
+        logging.getLogger("app.services.docker").warning("In the pipeline")
+        raise RuntimeError("The disk is full")
+
+    pipeline = AsyncMock(spec=DeploymentPipeline)
+    pipeline.execute.side_effect = deploy
+    runner = DeploymentRunner(pipeline)
+    first, second = uuid.uuid4(), uuid.uuid4()
+
+    # At the same time, so that neither may take the other's id
+    runner.start(first)
+    runner.start(second)
+    await asyncio.gather(*runner.tasks)
+    logging.getLogger("app").warning("After them")
+
+    *during, after = log_records
+    assert sorted(str(record.__dict__["deployment_id"]) for record in during) == (
+        sorted([str(first), str(second)] * 2)
+    )
+    assert "deployment_id" not in after.__dict__
+
+
 async def test_shutdown_waits_until_each_running_deployment_has_stopped() -> None:
     started = asyncio.Event()
     stopped = []

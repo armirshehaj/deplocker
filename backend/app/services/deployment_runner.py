@@ -2,6 +2,7 @@ import asyncio
 import logging
 import uuid
 
+from app.logging_conf.context import deployment_context
 from app.services.deployment_pipeline import DeploymentPipeline
 
 logger = logging.getLogger(__name__)
@@ -32,8 +33,9 @@ class DeploymentRunner:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, deployment_id: uuid.UUID) -> None:
-        try:
-            await self.pipeline.execute(deployment_id)
-        except Exception:
-            # No caller awaits the task, so its error is reported here
-            logger.exception("Deployment %s failed", deployment_id)
+        with deployment_context(deployment_id):
+            try:
+                await self.pipeline.execute(deployment_id)
+            except Exception:
+                # No caller awaits the task, so its error is reported here
+                logger.exception("Deployment %s failed", deployment_id)

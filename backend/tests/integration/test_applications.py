@@ -9,6 +9,8 @@ from pydantic import ValidationError
 from app.core import redis
 from app.core.conf import settings
 from app.schemas.applications import ApplicationResponse
+from app.services.docker import ResourceLimits
+from tests.deployment_fakes import FakeDockerService
 
 fake = Faker()
 APPLICATION_ID = uuid.UUID(int=0)
@@ -16,6 +18,7 @@ APPLICATION_ROUTES = [
     ("POST", "/applications"),
     ("GET", "/applications"),
     ("GET", f"/applications/{APPLICATION_ID}"),
+    ("GET", f"/applications/{APPLICATION_ID}/stats"),
     ("PATCH", f"/applications/{APPLICATION_ID}"),
     ("DELETE", f"/applications/{APPLICATION_ID}"),
 ]
@@ -348,3 +351,58 @@ async def test_applications_reject_expired_session(
 
     response = await authenticated_client.request(method, path)
     assert response.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_stats_of_a_running_application(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    fake_docker: FakeDockerService,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    await fake_docker.run_container(
+        uuid.UUID(application_id),
+        "busybox:1.36",
+        {},
+        ResourceLimits(memory_mb=64, cpus=0.5),
+    )
+
+    response = await authenticated_client.get(f"/applications/{application_id}/stats")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "cpus_used": 0.125,
+        "memory_used_mb": 48.5,
+        "network_received_mb": 1.25,
+        "network_sent_mb": 0.75,
+    }
+
+
+@pytest.mark.anyio
+async def test_stats_of_an_application_that_does_not_run(
+    authenticated_client: AsyncClient, application_create_test: Response
+) -> None:
+    application_id = application_create_test.json()["id"]
+
+    response = await authenticated_client.get(f"/applications/{application_id}/stats")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "The application is not running"}
+
+
+@pytest.mark.anyio
+async def test_stats_without_the_docker_daemon(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    fake_docker: FakeDockerService,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    fake_docker.unreachable = True
+
+    response = await authenticated_client.get(f"/applications/{application_id}/stats")
+
+    assert response.status_code == 503
+    # The daemon's own error stays in the log
+    assert response.json() == {
+        "detail": "The application's figures cannot be read at the moment"
+    }

@@ -50,7 +50,8 @@ services:
       redis-stack:
         condition: service_healthy
     healthcheck:
-      # -f: /health answers 503 when the database or cache is unreachable
+      # -f: /health answers 503 when the database, the cache or the Docker daemon
+      # is unreachable
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 30s
       timeout: 5s

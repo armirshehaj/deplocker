@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 import anyio
@@ -10,6 +11,7 @@ from app.models import ApplicationModel, DeploymentModel
 from app.schemas.applications import AppStatus
 from app.schemas.deployments import DeploymentStatus
 from app.services.docker import ResourceLimits
+from app.utils.deployments.logs import DeploymentLogWriter, log_path
 from app.utils.docker.names import ContainerRole, container_name, image_tag
 from tests.deployment_fakes import (
     BUILD_OUTPUT,
@@ -181,6 +183,41 @@ async def committed_deployment(
             deployment.status = status
             await session.commit()
         return deployment.id
+
+
+async def test_logs_followed_until_the_deployment_has_finished(
+    monkeypatch: pytest.MonkeyPatch,
+    committed_application: ApplicationModel,
+    committed_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    monkeypatch.setattr("app.utils.deployments.progress.FOLLOW_INTERVAL_SECONDS", 0.02)
+    deployment_id = await committed_deployment(
+        committed_session_factory, committed_application.id
+    )
+    path = log_path(deployment_id)
+    async with committed_session_factory() as session:
+        deployment = await session.get_one(DeploymentModel, deployment_id)
+        deployment.log_uri = str(path)
+        await session.commit()
+
+        with DeploymentLogWriter(path) as log:
+            await log.append(BUILD_OUTPUT[0])
+            following = asyncio.create_task(
+                invoke("deployments", "logs", str(deployment_id), "--follow")
+            )
+            # Several reads pass without a new line
+            await asyncio.sleep(0.3)
+            assert not following.done()
+            await log.append(BUILD_OUTPUT[1])
+        deployment.status = DeploymentStatus.FAILED
+        await session.commit()
+
+    async with asyncio.timeout(5):
+        result = await following
+    assert result.exit_code == 0
+    lines, next_offset = result.stdout.split("\n\n")
+    assert [line.split("  ", 1)[1] for line in lines.splitlines()] == BUILD_OUTPUT
+    assert next_offset == f"Next offset {log.size}\n"
 
 
 async def test_cancel(

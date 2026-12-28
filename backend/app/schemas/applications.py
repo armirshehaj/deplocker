@@ -58,6 +58,17 @@ class ApplicationUpdate(BaseModel):
         return env_vars
 
 
+class ApplicationStatsResponse(BaseModel):
+    """What an application's container uses, in the units of the application's
+    `cpu_limit` and `memory_limit_mb`. The network figures are totals since the
+    container started."""
+
+    cpus_used: float
+    memory_used_mb: float
+    network_received_mb: float
+    network_sent_mb: float
+
+
 class ApplicationResponse(ApplicationCreate):
     id: uuid.UUID
     slug: str

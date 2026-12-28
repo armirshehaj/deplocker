@@ -27,21 +27,6 @@ from app.utils.deployments.transitions import (
 from app.utils.docker.names import image_tag
 
 
-@pytest.fixture()
-async def committed_deployment_id(
-    committed_session_factory: async_sessionmaker[AsyncSession],
-    committed_application: ApplicationModel,
-) -> uuid.UUID:
-    """A pending deployment of `committed_application`, committed so that
-    separate sessions can each read it."""
-    async with committed_session_factory() as session:
-        deployment = DeploymentModel(application_id=committed_application.id)
-        session.add(deployment)
-        await session.commit()
-
-        return deployment.id
-
-
 async def recorded_status(
     session_factory: async_sessionmaker[AsyncSession], deployment_id: uuid.UUID
 ) -> DeploymentStatus:

@@ -23,6 +23,8 @@ export default ({ mode }: { mode: string }) => {
       proxy: {
         "/api": {
           target: "http://localhost:8080",
+          // The live logs' WebSocket too
+          ws: true,
           rewrite: (p) => p.replace(/^\/api/, ""),
         },
       },

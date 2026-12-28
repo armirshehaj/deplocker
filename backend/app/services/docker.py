@@ -20,6 +20,7 @@ from aiodocker.containers import DockerContainer
 
 from app.core.conf import settings
 from app.utils.docker.names import ContainerRole, container_name
+from app.utils.docker.stats import ContainerStats, read_stats
 
 if TYPE_CHECKING:
     from aiodocker.types import JSONObject
@@ -339,6 +340,19 @@ class DockerService:
                 raise
             return None
         return "".join(output).splitlines()
+
+    async def container_stats(self, application_id: uuid.UUID) -> ContainerStats | None:
+        """The CPU, memory and network an application's container uses. The daemon
+        measures the CPU over a second, and answers after it. None when the
+        application has no container, or one that does not run."""
+        read = self._container(application_id).stats(stream=False)
+        try:
+            (raw,) = await self._call(read)
+        except DaemonError as error:
+            if error.status != HTTPStatus.NOT_FOUND:
+                raise
+            return None
+        return read_stats(raw)
 
     async def wait_until_serving(
         self,
