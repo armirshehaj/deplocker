@@ -22,10 +22,13 @@ DOMAIN_CONSTRAINT = "ix_applications_domain"
 
 
 async def commit_unless_name_taken(
-    db_session: AsyncSession, detail: str, domain_detail: str | None = None
+    db_session: AsyncSession, name_message: str, domain_message: str | None = None
 ) -> None:
-    """Commit, answering 409 with `detail` if a name or slug is already taken,
-    or with `domain_detail` if an application's domain is.
+    """Commit, answering 409 if a name, slug or application's domain is already
+    taken.
+
+    The answer has the shape of a 422 and names the request's field: `name`, for
+    a slug too, or `domain`, each with its own message.
 
     The constraint decides rather than a lookup beforehand, so a concurrent
     request taking the same name in between still gets a 409, not a 500.
@@ -34,12 +37,15 @@ async def commit_unless_name_taken(
         await db_session.commit()
     except IntegrityError as exc:
         constraint = violated_constraint(exc)
-        if constraint == DOMAIN_CONSTRAINT and domain_detail is not None:
-            detail = domain_detail
-        elif constraint not in NAME_CONSTRAINTS:
+        if constraint == DOMAIN_CONSTRAINT and domain_message is not None:
+            field, message = "domain", domain_message
+        elif constraint in NAME_CONSTRAINTS:
+            field, message = "name", name_message
+        else:
             raise
 
         await db_session.rollback()
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=detail
+            status_code=status.HTTP_409_CONFLICT,
+            detail=[{"type": "taken", "loc": ["body", field], "msg": message}],
         ) from exc

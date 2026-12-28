@@ -119,6 +119,13 @@ async def test_create_application_with_taken_name(
 
     response = await authenticated_client.post("/applications", json=payload)
     assert response.status_code == 409
+    assert response.json()["detail"] == [
+        {
+            "type": "taken",
+            "loc": ["body", "name"],
+            "msg": f"The name '{name}' is already taken in this project!",
+        }
+    ]
 
 
 @pytest.mark.anyio
@@ -164,9 +171,14 @@ async def test_create_application_with_taken_domain(
 
     response = await authenticated_client.post("/applications", json=payload)
     assert response.status_code == 409
-    assert response.json()["detail"] == (
-        "The domain 'deplocker-api.armir.dev' is already taken by another application!"
-    )
+    assert response.json()["detail"] == [
+        {
+            "type": "taken",
+            "loc": ["body", "domain"],
+            "msg": "The domain 'deplocker-api.armir.dev' is already taken by "
+            "another application!",
+        }
+    ]
 
 
 @pytest.mark.anyio
@@ -189,7 +201,7 @@ async def test_update_application_to_taken_domain(
         json={"domain": application_create_test.json()["domain"]},
     )
     assert response.status_code == 409
-    assert "domain" in response.json()["detail"]
+    assert response.json()["detail"][0]["loc"] == ["body", "domain"]
 
     response = await authenticated_client.get(f"/applications/{other_application_id}")
     assert response.json()["domain"] == "other.deplocker.com"
@@ -321,6 +333,7 @@ async def test_rename_application_to_taken_name(
         f"/applications/{other_application_id}", json={"name": name}
     )
     assert response.status_code == 409
+    assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
     response = await authenticated_client.get(f"/applications/{other_application_id}")
     assert response.json()["name"] == "Other"

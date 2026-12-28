@@ -2,9 +2,11 @@ import { toast } from "react-toastify";
 import { resolveEndpointConfig } from "./endpoints-map";
 import { networkErrorToasterMessage } from "@/globals";
 import { APICallParams, RequestParams } from "./types";
+import { FieldErrorsResponse } from "@/schemas/shared";
 import * as z from "zod";
 
-// The third element is a failed response's body, for callers that read fields beyond `detail`
+// The second element is the error as text; the third is a failed response's
+// body, for callers that need more than that text
 export type APICallResult<T> = [T | null, string | null, unknown?];
 
 export default class HttpRequest {
@@ -58,7 +60,10 @@ export default class HttpRequest {
       const data = await response.json();
 
       if (!response.ok) {
-        const serverErrorDetail = data.detail;
+        const fieldErrors = FieldErrorsResponse.safeParse(data);
+        const serverErrorDetail = fieldErrors.success
+          ? fieldErrors.data.detail.map(({ msg }) => msg).join("; ")
+          : data.detail;
         return [null, serverErrorDetail, data];
       }
 

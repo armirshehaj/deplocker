@@ -148,6 +148,7 @@ async def test_create_organization_with_taken_slug(
 
     response = await authenticated_client.post("/orgs/create", json=payload)
     assert response.status_code == 409
+    assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
 
 @pytest.mark.anyio

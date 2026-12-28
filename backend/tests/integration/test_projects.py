@@ -118,6 +118,7 @@ async def test_create_project_with_taken_name(
 
     response = await authenticated_client.post("/projects", json=payload)
     assert response.status_code == 409
+    assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
 
 @pytest.mark.anyio
@@ -169,6 +170,7 @@ async def test_rename_project_to_taken_name(
         json={"name": name, "description": fake.sentence()},
     )
     assert response.status_code == 409
+    assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
     response = await authenticated_client.get(f"/projects/{other_project_id}")
     assert response.json()["name"] == "Other"
