@@ -1,4 +1,9 @@
-import { MainHeaderProps } from "../confs/main-header";
+interface MainHeaderProps {
+  titleIcon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  actionButton?: React.ReactNode;
+}
 
 export default function MainHeader({
   titleIcon,

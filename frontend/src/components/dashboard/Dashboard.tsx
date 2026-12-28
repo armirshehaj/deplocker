@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { Link, Outlet, useMatch } from "react-router-dom";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -7,16 +7,22 @@ import {
 import { Card } from "../shadcn/card";
 import AppSidebar from "./sections/AppSidebar";
 import { SidebarProvider, SidebarTrigger } from "../shadcn/sidebar";
-import MainHeader from "./sections/MainHeader";
-import { menus } from "./confs/main-header";
-import { MenuContext } from "@/contexts/MenuContext";
+import useAPIOnMount from "@/lib/hooks/api";
+import { OrganizationSummaries } from "@/schemas/organizations";
 
+// The frame every dashboard page is drawn in. Pages read the organization they
+// show from the outlet's context.
 export default function Dashboard() {
-  const [activeMenu] = useContext(MenuContext);
+  const [organizations] = useAPIOnMount(
+    `${API_URL}/orgs`,
+    OrganizationSummaries,
+  );
+  const organization = organizations?.[0];
+  const section = useMatch("/dashboard/:section/*")?.params.section;
 
   return (
     <SidebarProvider>
-      <AppSidebar />
+      <AppSidebar organizations={organizations ?? []} />
 
       <main className="flex flex-col w-full pr-2">
         <header className="flex items-center gap-2 p-2">
@@ -25,21 +31,16 @@ export default function Dashboard() {
           <Breadcrumb className="m-2 p-2">
             <BreadcrumbList>
               <BreadcrumbItem>
-                <a href={`/dashboard/${activeMenu}`} className="capitalize">
-                  {activeMenu}
-                </a>
+                <Link to={`/dashboard/${section}`} className="capitalize">
+                  {section}
+                </Link>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
         </header>
         <div className="border text-card-foreground shadow-sm rounded-xl">
           <Card className="rounded-xl bg-background shadow-md m-1.5">
-            <MainHeader
-              titleIcon={menus[activeMenu].titleIcon}
-              title={menus[activeMenu].title}
-              subtitle={menus[activeMenu].subtitle}
-              actionButton={menus[activeMenu].actionButton}
-            />
+            {organization && <Outlet context={organization} />}
           </Card>
         </div>
       </main>

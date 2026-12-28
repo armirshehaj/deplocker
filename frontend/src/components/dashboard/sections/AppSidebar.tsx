@@ -17,7 +17,6 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/shadcn/sidebar";
-import useAPIOnMount from "@/lib/hooks/api";
 import { getFromLocalStorage } from "@/lib/utils/local-storage";
 import { OrganizationSummaries } from "@/schemas/organizations";
 import { AddPasskeyForm } from "@/components/auth/AddPasskey";
@@ -29,18 +28,21 @@ import {
   Rocket,
 } from "lucide-react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { logoutUser } from "@/lib/utils/auth";
+import * as z from "zod";
 
-export default function AppSidebar() {
+interface AppSidebarProps {
+  organizations: z.infer<typeof OrganizationSummaries>;
+}
+
+export default function AppSidebar({ organizations }: AppSidebarProps) {
   const { isMobile, setOpenMobile } = useSidebar();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [email] = useState<string | null>(() => {
     return getFromLocalStorage("email");
   });
-
-  const [response] = useAPIOnMount(`${API_URL}/orgs`, OrganizationSummaries);
-  const organizations = response ?? [];
 
   return (
     <Sidebar variant="floating" collapsible="icon">
@@ -80,6 +82,7 @@ export default function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               tooltip="Projects"
+              isActive={pathname.startsWith("/dashboard/projects")}
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
                 navigate("/dashboard/projects");
@@ -92,6 +95,7 @@ export default function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               tooltip="Deployments"
+              isActive={pathname.startsWith("/dashboard/deployments")}
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
                 navigate("/dashboard/deployments");

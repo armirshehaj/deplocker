@@ -8,17 +8,37 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/shadcn/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/shadcn/field";
+import {
+  Field,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/shadcn/field";
 import { Input } from "@/components/shadcn/input";
-import { ProjectCreateRequest } from "@/schemas/dashboard";
+import HttpRequest from "@/lib/api/http-request";
+import useAPIOnMount from "@/lib/hooks/api";
+import { showFieldErrors } from "@/lib/utils/form-errors";
+import { OrganizationSummary } from "@/schemas/organizations";
+import { Project, ProjectCreateRequest, ProjectList } from "@/schemas/projects";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Plus } from "lucide-react";
+import { FolderInput, Loader2, Plus } from "lucide-react";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
+import { useOutletContext } from "react-router-dom";
+import { toast } from "react-toastify";
 import * as z from "zod";
+import MainHeader from "../sections/MainHeader";
 
-export function ProjectCreateForm() {
-  const [creatingProject, setCreatingProject] = useState<boolean>(false);
+interface ProjectCreateFormProps {
+  organizationId: string;
+  onCreated: () => void;
+}
+
+function ProjectCreateForm({
+  organizationId,
+  onCreated,
+}: ProjectCreateFormProps) {
+  const [open, setOpen] = useState<boolean>(false);
 
   const form = useForm<z.infer<typeof ProjectCreateRequest>>({
     resolver: zodResolver(ProjectCreateRequest),
@@ -29,46 +49,40 @@ export function ProjectCreateForm() {
   });
 
   const onSubmit = async (data: z.infer<typeof ProjectCreateRequest>) => {
-    setCreatingProject(true);
-    console.log(data);
-    const apiCall = new Promise((resolve) => {
-      setTimeout(() => {
-        resolve("success");
-        // reject("failure")
-      }, 1500);
+    const request = new HttpRequest(`${API_URL}/projects`, {
+      body: { organization_id: organizationId, ...data },
     });
+    const [project, error, errorBody] = await request.send(Project);
 
-    apiCall.then((r) => {
-      console.log(r);
-      setCreatingProject(false);
-    });
-    // const request = new HttpRequest(`${API_URL}/projects/create`, {
-    //     body: {
-    //         name: data.name,
-    //         descriptiom: data.description
-    //     }
-    // })
+    if (project) {
+      setOpen(false);
+      form.reset();
+      toast.success(`Project '${project.name}' was created.`);
+      onCreated();
+    }
 
-    // const [response, error] = await request.send(ProjectCreateResponse)
+    if (error && !showFieldErrors(form, errorBody)) {
+      toast.error(error, { toastId: error });
+    }
+  };
 
-    // if (response) {
-    //     toast.success(`Project '${response.name}' was successfully created!`)
-    // }
-
-    // if (error) {
-    //     toast.error(error)
-    // }
+  // The dialog shows why a project was refused, so it stays until the API answers
+  const changeOpen = (open: boolean) => {
+    if (!form.formState.isSubmitting) setOpen(open);
   };
 
   return (
-    <Dialog>
-      <form id="project-create-form" onSubmit={form.handleSubmit(onSubmit)}>
-        <DialogTrigger asChild>
-          <Button type="button" className="cursor-pointer">
-            <Plus /> Create project
-          </Button>
-        </DialogTrigger>
-        <DialogContent>
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogTrigger asChild>
+        <Button type="button" className="cursor-pointer">
+          <Plus /> Create project
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <form
+          onSubmit={form.handleSubmit(onSubmit)}
+          className="flex flex-col gap-6"
+        >
           <DialogHeader>
             <DialogTitle>Create a new project</DialogTitle>
             <DialogDescription>Launch a new project</DialogDescription>
@@ -77,53 +91,89 @@ export function ProjectCreateForm() {
             <Controller
               name="name"
               control={form.control}
-              render={({ field }) => (
+              render={({ field, fieldState }) => (
                 <Field>
-                  <FieldLabel>Name</FieldLabel>
+                  <FieldLabel htmlFor="project-name">Name</FieldLabel>
                   <Input
                     {...field}
-                    name="name"
+                    id="project-name"
                     type="text"
                     placeholder="Acme Corp"
+                    aria-invalid={fieldState.invalid}
                   />
+                  <FieldError errors={[fieldState.error]} />
                 </Field>
               )}
-            ></Controller>
+            />
             <Controller
               name="description"
               control={form.control}
-              render={({ field }) => (
+              render={({ field, fieldState }) => (
                 <Field>
-                  <FieldLabel>Description</FieldLabel>
+                  <FieldLabel htmlFor="project-description">
+                    Description
+                  </FieldLabel>
                   <Input
                     {...field}
-                    name="description"
+                    id="project-description"
                     type="text"
                     placeholder="Description about your project (summary of its purpose)..."
+                    aria-invalid={fieldState.invalid}
                   />
+                  <FieldError errors={[fieldState.error]} />
                 </Field>
               )}
-            ></Controller>
+            />
           </FieldGroup>
           <DialogFooter>
             <Button
               type="submit"
-              form="project-create-form"
               className="cursor-pointer"
+              disabled={form.formState.isSubmitting}
             >
-              {creatingProject ? (
+              {form.formState.isSubmitting && (
                 <Loader2 className="animate-spin" />
-              ) : (
-                "Create"
               )}
+              Create
             </Button>
           </DialogFooter>
-        </DialogContent>
-      </form>
+        </form>
+      </DialogContent>
     </Dialog>
   );
 }
 
 export function Projects() {
-  return <></>;
+  const organization = useOutletContext<z.infer<typeof OrganizationSummary>>();
+  const [projects, error, reload] = useAPIOnMount(
+    `${API_URL}/projects?org_id=${organization.id}`,
+    ProjectList,
+  );
+
+  return (
+    <>
+      <MainHeader
+        titleIcon={<FolderInput />}
+        title="Projects"
+        subtitle="Create and manage your projects"
+        actionButton={
+          <ProjectCreateForm
+            organizationId={organization.id}
+            onCreated={reload}
+          />
+        }
+      />
+      {error && <p className="px-6 text-sm text-destructive">{error}</p>}
+      <ul className="px-6">
+        {projects?.map((project) => (
+          <li key={project.id} className="border-t py-4">
+            <p className="font-medium">{project.name}</p>
+            <p className="text-sm text-muted-foreground">
+              {project.description}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 }

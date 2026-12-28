@@ -10,8 +10,10 @@ import { ActivateAccount } from "./components/auth/ActivateAccount";
 import { ConfirmationPending } from "./components/auth/ConfirmationPending";
 import Login from "./components/auth/Login";
 import Dashboard from "./components/dashboard/Dashboard";
+import { Deployments } from "./components/dashboard/menus/Deployments";
+import { Projects } from "./components/dashboard/menus/Projects";
+import ErrorPage from "./components/dashboard/sections/ErrorPage";
 import { AuthProvider } from "./contexts/AuthContext";
-import { MenuContextProvider } from "./contexts/MenuContext";
 
 export default function App() {
   return (
@@ -35,15 +37,11 @@ export default function App() {
             path="/"
             element={<Navigate to="/dashboard/projects" replace />}
           />
-          <Route
-            element={
-              <MenuContextProvider>
-                <Outlet />
-              </MenuContextProvider>
-            }
-          >
-            <Route path="/dashboard/:menu" element={<Dashboard />} />
+          <Route element={<Dashboard />}>
+            <Route path="/dashboard/projects" element={<Projects />} />
+            <Route path="/dashboard/deployments" element={<Deployments />} />
           </Route>
+          <Route path="*" element={<ErrorPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

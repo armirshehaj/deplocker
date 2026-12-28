@@ -47,8 +47,8 @@ export const parameterLessEndpoints: Record<string, RequestParams> = {
   [`${API_URL}/auth/session/check`]: {
     method: "GET",
   },
-  [`${API_URL}/projects/create`]: {
-    method: "GET",
+  [`${API_URL}/projects`]: {
+    method: "POST",
     headers: {
       ...jsonPayloadHeader,
     },
@@ -73,6 +73,9 @@ export const parameteredEndpoints: Record<string, RequestParams> = {
   },
   [`${API_URL}/auth/logout`]: {
     method: "POST",
+  },
+  [`${API_URL}/projects?org_id=:org_id`]: {
+    method: "GET",
   },
 };
 
