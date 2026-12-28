@@ -8,13 +8,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/shadcn/dialog";
-import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/shadcn/field";
-import { Input } from "@/components/shadcn/input";
+import { FieldGroup } from "@/components/shadcn/field";
 import HttpRequest from "@/lib/api/http-request";
 import useAPIOnMount from "@/lib/hooks/api";
 import { showFieldErrors } from "@/lib/utils/form-errors";
@@ -23,10 +17,11 @@ import { Project, ProjectCreateRequest, ProjectList } from "@/schemas/projects";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { FolderInput, Loader2, Plus } from "lucide-react";
 import { useState } from "react";
-import { Controller, useForm } from "react-hook-form";
-import { useOutletContext } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { Link, useOutletContext } from "react-router-dom";
 import { toast } from "react-toastify";
 import * as z from "zod";
+import InputField from "../sections/InputField";
 import MainHeader from "../sections/MainHeader";
 
 interface ProjectCreateFormProps {
@@ -88,41 +83,17 @@ function ProjectCreateForm({
             <DialogDescription>Launch a new project</DialogDescription>
           </DialogHeader>
           <FieldGroup>
-            <Controller
+            <InputField
+              control={form.control}
               name="name"
-              control={form.control}
-              render={({ field, fieldState }) => (
-                <Field>
-                  <FieldLabel htmlFor="project-name">Name</FieldLabel>
-                  <Input
-                    {...field}
-                    id="project-name"
-                    type="text"
-                    placeholder="Acme Corp"
-                    aria-invalid={fieldState.invalid}
-                  />
-                  <FieldError errors={[fieldState.error]} />
-                </Field>
-              )}
+              label="Name"
+              placeholder="Acme Corp"
             />
-            <Controller
-              name="description"
+            <InputField
               control={form.control}
-              render={({ field, fieldState }) => (
-                <Field>
-                  <FieldLabel htmlFor="project-description">
-                    Description
-                  </FieldLabel>
-                  <Input
-                    {...field}
-                    id="project-description"
-                    type="text"
-                    placeholder="Description about your project (summary of its purpose)..."
-                    aria-invalid={fieldState.invalid}
-                  />
-                  <FieldError errors={[fieldState.error]} />
-                </Field>
-              )}
+              name="description"
+              label="Description"
+              placeholder="Description about your project (summary of its purpose)..."
             />
           </FieldGroup>
           <DialogFooter>
@@ -167,7 +138,12 @@ export function Projects() {
       <ul className="px-6">
         {projects?.map((project) => (
           <li key={project.id} className="border-t py-4">
-            <p className="font-medium">{project.name}</p>
+            <Link
+              to={`/dashboard/projects/${project.id}`}
+              className="font-medium hover:underline"
+            >
+              {project.name}
+            </Link>
             <p className="text-sm text-muted-foreground">
               {project.description}
             </p>

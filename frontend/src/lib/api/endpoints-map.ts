@@ -53,6 +53,12 @@ export const parameterLessEndpoints: Record<string, RequestParams> = {
       ...jsonPayloadHeader,
     },
   },
+  [`${API_URL}/applications`]: {
+    method: "POST",
+    headers: {
+      ...jsonPayloadHeader,
+    },
+  },
   [`${API_URL}/orgs`]: {
     method: "GET",
   },
@@ -75,6 +81,12 @@ export const parameteredEndpoints: Record<string, RequestParams> = {
     method: "POST",
   },
   [`${API_URL}/projects?org_id=:org_id`]: {
+    method: "GET",
+  },
+  [`${API_URL}/projects/:id`]: {
+    method: "GET",
+  },
+  [`${API_URL}/applications?project_id=:project_id`]: {
     method: "GET",
   },
 };

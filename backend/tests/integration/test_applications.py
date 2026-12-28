@@ -24,6 +24,30 @@ APPLICATION_ROUTES = [
 ]
 
 
+@pytest.fixture
+async def other_project_application(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    project_factory: Callable,
+) -> Response:
+    """An application named as `application_create_test`, in another project of
+    the same organization."""
+    other_project = await project_factory(name="Other", description=fake.sentence())
+    payload = {
+        "project_id": other_project.json()["id"],
+        "name": application_create_test.json()["name"],
+        "description": fake.sentence(),
+        "git_url": fake.url(),
+        "env_vars": {},
+        "domain": "other.deplocker.com",
+    }
+
+    response = await authenticated_client.post("/applications", json=payload)
+    assert response.status_code == 201
+
+    return response
+
+
 @pytest.mark.anyio
 async def test_list_applications(
     application_factory: Callable, authenticated_client: AsyncClient
@@ -41,6 +65,72 @@ async def test_list_applications(
     response_data = response.json()
     assert type(response_data) is list
     assert len(response_data) == 10
+
+
+@pytest.mark.anyio
+async def test_list_applications_of_a_project(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    other_project_application: Response,
+) -> None:
+    for application in (
+        application_create_test.json(),
+        other_project_application.json(),
+    ):
+        response = await authenticated_client.get(
+            "/applications", params={"project_id": application["project_id"]}
+        )
+        assert response.status_code == 200
+        assert [a["id"] for a in response.json()] == [application["id"]]
+
+
+@pytest.mark.anyio
+async def test_list_applications_of_a_project_without_any(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    project_factory: Callable,
+) -> None:
+    empty_project = await project_factory(name="Empty", description=fake.sentence())
+
+    response = await authenticated_client.get(
+        "/applications", params={"project_id": empty_project.json()["id"]}
+    )
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+@pytest.mark.anyio
+async def test_list_applications_of_a_project_by_name(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    other_project_application: Response,
+    application_factory: Callable,
+) -> None:
+    application = application_create_test.json()
+    await application_factory(
+        name="Deplocker UI",
+        description=fake.sentence(),
+        git_url=fake.url(),
+        env_vars={},
+        domain="deplocker-ui.armir.dev",
+    )
+
+    response = await authenticated_client.get(
+        "/applications",
+        params={"project_id": application["project_id"], "name": application["name"]},
+    )
+    assert response.status_code == 200
+    assert [a["id"] for a in response.json()] == [application["id"]]
+
+
+@pytest.mark.anyio
+async def test_list_applications_of_a_malformed_project_id(
+    authenticated_client: AsyncClient,
+) -> None:
+    response = await authenticated_client.get(
+        "/applications", params={"project_id": "deplocker"}
+    )
+    assert response.status_code == 422
 
 
 @pytest.mark.anyio

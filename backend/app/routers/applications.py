@@ -82,16 +82,19 @@ async def create_application(
 
 @router.get(
     "",
-    summary="List applications, optionally filtered by name",
+    summary="List applications, optionally filtered by project and name",
     response_model=list[ApplicationResponse],
 )
 async def list_applications(
+    project_id: uuid.UUID | None = None,
     name: str | None = None,
     auth_session: dict = Depends(get_current_session),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> Sequence[ApplicationModel]:
     query = select_member_applications(auth_session["user_id"])
 
+    if project_id is not None:
+        query = query.where(ApplicationModel.project_id == project_id)
     if name is not None:
         query = query.where(ApplicationModel.name == name)
 

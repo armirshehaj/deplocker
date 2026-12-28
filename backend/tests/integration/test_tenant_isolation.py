@@ -196,6 +196,17 @@ async def test_get_application_by_name_of_foreign_organization(
 
 
 @pytest.mark.anyio
+async def test_list_applications_of_foreign_project(
+    authenticated_client: AsyncClient, foreign_application: ApplicationModel
+) -> None:
+    response = await authenticated_client.get(
+        "/applications", params={"project_id": str(foreign_application.project_id)}
+    )
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+@pytest.mark.anyio
 async def test_list_deployments_leaves_out_foreign_ones(
     authenticated_client: AsyncClient,
     application_create_test: Response,
