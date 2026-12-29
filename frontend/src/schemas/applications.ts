@@ -43,3 +43,14 @@ export const Application = z.object({
 });
 
 export const ApplicationList = z.array(Application);
+
+export const ApplicationDetails = Application.extend({
+  git_url: z.string(),
+  branch: z.string(),
+  env_vars: z.record(z.string(), z.string()),
+  // The domain that answers now and its full address, null while there is none.
+  // `domain` is the one the next deployment will use.
+  routed_domain: z.string().nullable(),
+  url: z.string().nullable(),
+  last_deployed_at: z.iso.datetime().nullable(),
+});

@@ -190,6 +190,8 @@ async def test_get_application_by_id(
         assert response_data["container_id"] is None
         assert response_data["image_tag"] is None
         assert response_data["last_deployed_at"] is None
+        assert response_data["routed_domain"] is None
+        assert response_data["url"] is None
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
@@ -216,6 +218,61 @@ async def test_an_applications_times_are_sent_in_utc(
     assert shown["last_deployed_at"] == "2026-12-28T20:15:55Z"
     assert shown["created_at"].endswith("Z")
     assert shown["updated_at"].endswith("Z")
+
+
+@pytest.mark.anyio
+async def test_a_changed_domain_keeps_the_routed_one_until_the_next_deployment(
+    application_create_test: Response,
+    authenticated_client: AsyncClient,
+    test_db_session: AsyncSession,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    application = await test_db_session.get_one(
+        ApplicationModel, uuid.UUID(application_id)
+    )
+    application.routed_domain = application.domain
+    await test_db_session.commit()
+
+    updated = await authenticated_client.patch(
+        f"/applications/{application_id}", json={"domain": "moved.deplocker.com"}
+    )
+    assert updated.status_code == 200
+
+    detail = await authenticated_client.get(f"/applications/{application_id}")
+    [listed] = (await authenticated_client.get("/applications")).json()
+    for shown in (detail.json(), listed):
+        assert shown["domain"] == "moved.deplocker.com"
+        assert shown["routed_domain"] == "deplocker-api.armir.dev"
+        assert shown["url"] == "http://deplocker-api.armir.dev:8082"
+
+
+@pytest.mark.anyio
+async def test_a_client_cannot_set_the_routed_domain(
+    authenticated_client: AsyncClient, project_create_test: Response
+) -> None:
+    chosen = {
+        "routed_domain": "chosen.deplocker.com",
+        "url": "https://chosen.deplocker.com",
+    }
+    payload = {
+        "project_id": project_create_test.json()["id"],
+        "name": "Deplocker API",
+        "description": fake.sentence(),
+        "git_url": fake.url(),
+        "env_vars": {},
+        "domain": fake.domain_name(),
+    }
+
+    created = await authenticated_client.post("/applications", json=payload | chosen)
+    assert created.status_code == 201
+    updated = await authenticated_client.patch(
+        f"/applications/{created.json()['id']}", json=chosen
+    )
+    assert updated.status_code == 200
+
+    for application in (created.json(), updated.json()):
+        assert application["routed_domain"] is None
+        assert application["url"] is None
 
 
 @pytest.mark.anyio

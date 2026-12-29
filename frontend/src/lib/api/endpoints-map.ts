@@ -89,6 +89,9 @@ export const parameteredEndpoints: Record<string, RequestParams> = {
   [`${API_URL}/applications?project_id=:project_id`]: {
     method: "GET",
   },
+  [`${API_URL}/applications/:id`]: {
+    method: "GET",
+  },
 };
 
 export function resolveEndpointConfig(url: string): RequestParams {

@@ -26,6 +26,21 @@ export const shop = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
+// An application as a list shows it, without its environment variables
+export const storefront = {
+  id: "9e2b7c14-6d0a-4f3e-8b5c-1a2b3c4d5e04",
+  project_id: shop.id,
+  name: "Storefront",
+  slug: "storefront",
+  description: "The pages customers see",
+  git_url: "https://github.com/acme/storefront",
+  branch: "main",
+  dockerfile_path: "./Dockerfile",
+  port: 8000,
+  domain: "shop.example.com",
+  status: "running",
+};
+
 export const mockFetch = vi.fn<typeof fetch>();
 
 type Answers = Record<string, () => Response | Promise<Response>>;

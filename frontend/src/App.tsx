@@ -10,6 +10,7 @@ import { ActivateAccount } from "./components/auth/ActivateAccount";
 import { ConfirmationPending } from "./components/auth/ConfirmationPending";
 import Login from "./components/auth/Login";
 import Dashboard from "./components/dashboard/Dashboard";
+import { ApplicationDetails } from "./components/dashboard/menus/ApplicationDetails";
 import { Applications } from "./components/dashboard/menus/Applications";
 import { Deployments } from "./components/dashboard/menus/Deployments";
 import { Projects } from "./components/dashboard/menus/Projects";
@@ -43,6 +44,10 @@ export default function App() {
             <Route
               path="/dashboard/projects/:projectId"
               element={<Applications />}
+            />
+            <Route
+              path="/dashboard/projects/:projectId/applications/:applicationId"
+              element={<ApplicationDetails />}
             />
             <Route path="/dashboard/deployments" element={<Deployments />} />
           </Route>

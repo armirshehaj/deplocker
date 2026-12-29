@@ -1,33 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import {
   creationRequests,
   expectDialogToAwait,
   expectDialogToKeep,
   expectErrorUnder,
   holdAnswer,
+  mockFetch,
   openDashboard,
   organization,
   sentBody,
   shop,
+  storefront,
   stubAPI,
   submitDialog,
 } from "./helpers";
-
-const storefront = {
-  id: "9e2b7c14-6d0a-4f3e-8b5c-1a2b3c4d5e04",
-  project_id: shop.id,
-  name: "Storefront",
-  slug: "storefront",
-  description: "The pages customers see",
-  git_url: "https://github.com/acme/storefront",
-  branch: "main",
-  dockerfile_path: "./Dockerfile",
-  port: 8000,
-  env_vars: {},
-  domain: "shop.example.com",
-  status: "running",
-};
 
 const checkout = {
   ...storefront,
@@ -294,5 +287,20 @@ describe("A project's applications", () => {
     expect(screen.queryByText("Storefront")).not.toBeInTheDocument();
     const page = within(screen.getByRole("main"));
     expect(await page.findByText(notFound)).toBeInTheDocument();
+  });
+
+  it("only reads from the API when the address holds another path as the id", async () => {
+    openDashboard("/dashboard/projects/..%2Fauth%2Flogout");
+
+    // Lets the page send its requests before they are looked at
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining("logout"),
+        expect.anything(),
+      ),
+    );
+    expect(
+      mockFetch.mock.calls.filter(([, init]) => init?.method !== "GET"),
+    ).toEqual([]);
   });
 });

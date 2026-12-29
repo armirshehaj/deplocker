@@ -22,7 +22,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { AppWindow, Loader2, Plus } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import * as z from "zod";
 import InputField from "../sections/InputField";
@@ -156,12 +156,14 @@ function ApplicationCreateForm({
 }
 
 function ProjectApplications({ projectId }: { projectId: string }) {
+  // The id comes from the browser's address, where a link can put any text.
+  // Encoded, it cannot lead to another address of the API.
   const [project, projectError] = useAPIOnMount(
-    `${API_URL}/projects/${projectId}`,
+    `${API_URL}/projects/${encodeURIComponent(projectId)}`,
     Project,
   );
   const [applications, applicationsError, reload] = useAPIOnMount(
-    `${API_URL}/applications?project_id=${projectId}`,
+    `${API_URL}/applications?project_id=${encodeURIComponent(projectId)}`,
     ApplicationList,
   );
 
@@ -186,7 +188,12 @@ function ProjectApplications({ projectId }: { projectId: string }) {
       <ul className="px-6">
         {applications?.map((application) => (
           <li key={application.id} className="border-t py-4">
-            <p className="font-medium">{application.name}</p>
+            <Link
+              to={`/dashboard/projects/${encodeURIComponent(projectId)}/applications/${application.id}`}
+              className="font-medium hover:underline"
+            >
+              {application.name}
+            </Link>
             <p className="text-sm text-muted-foreground">
               {application.description}
             </p>

@@ -1,9 +1,10 @@
 import uuid
 from enum import Enum
 
-from pydantic import BaseModel, NonNegativeInt, field_validator
+from pydantic import BaseModel, NonNegativeInt, computed_field, field_validator
 
 from app.utils.domains.hostnames import Hostname
+from app.utils.domains.urls import application_url
 from app.utils.git.urls import RepositoryUrl
 from app.utils.text.slug_generator import SluggableName
 from app.utils.times.utc import UtcDatetime
@@ -77,6 +78,9 @@ class ApplicationSummary(ApplicationBase):
     slug: str
     # Validated when written, not when read
     domain: str
+    # The domain that leads to the application now; a changed `domain` replaces it
+    # when the next deployment succeeds
+    routed_domain: str | None = None
     # Read-only: the platform sets them, so a tenant cannot raise its own
     memory_limit_mb: int
     cpu_limit: float
@@ -87,6 +91,15 @@ class ApplicationSummary(ApplicationBase):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     last_deployed_at: UtcDatetime | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def url(self) -> str | None:
+        """The address the application answers at now, or null when no domain
+        leads to it."""
+        if self.routed_domain is None:
+            return None
+        return application_url(self.routed_domain)
 
 
 class ApplicationResponse(ApplicationSummary):
