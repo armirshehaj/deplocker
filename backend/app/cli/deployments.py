@@ -37,10 +37,9 @@ app = typer.Typer(
 async def run(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
 ) -> None:
-    """Deploy an application as the platform does, from a clone of its branch to
-    a container that serves it on its domain. Each new status, and each line of the build's
-    output, shows as a client polling the deployment sees it. A deployment that
-    does not succeed prints its error and exits with status 1."""
+    """Deploy an application as the platform does, showing each new status and
+    each line of the build's output. A deployment that does not succeed prints its
+    error and exits with status 1."""
     async with database_session_factory() as session_factory:
         async with session_factory() as session:
             if await session.get(ApplicationModel, application_id) is None:
@@ -75,9 +74,9 @@ async def run(
                         typer.echo(event)
             finally:
                 if not execution.done():
-                    # The command was interrupted: the deployment stops and
-                    # records why, unless its switch has begun, which then runs
-                    # to its end with the commit of the success
+                    # The command was interrupted: the deployment records so,
+                    # unless its switch to the new version has begun, which then
+                    # runs to its end
                     execution.cancel()
                     await asyncio.gather(execution, return_exceptions=True)
             await execution
@@ -151,10 +150,9 @@ async def show(
 async def cancel(
     deployment_id: Annotated[uuid.UUID, typer.Argument(help="The deployment's id.")],
 ) -> None:
-    """Cancel a deployment in progress, as a client does: the pipeline running
-    it, in the API or in `deplocker deployments run`, notices within a second,
-    cleans up and records it cancelled. A deployment that has finished prints
-    the error and exits with status 1."""
+    """Cancel a deployment in progress. The pipeline running it, in the API or in
+    `deplocker deployments run`, notices within a second, cleans up and records it
+    cancelled. Fails for a deployment that has finished."""
     async with (
         database_session_factory() as session_factory,
         session_factory() as session,
@@ -181,10 +179,8 @@ async def cancel(
 async def restore(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
 ) -> None:
-    """Restore an application's containers to the one its record names: the
-    previous version takes the application's name back unless that container
-    holds it, then the next and previous versions are removed. Refuses while a
-    deployment of the application is in progress."""
+    """Restore an application's containers to the one its record names, and remove
+    the others. Refuses while a deployment of the application is in progress."""
     # The application's row stays locked until the session closes, after the
     # restore, so a deployment requested meanwhile waits for it
     async with (
@@ -245,8 +241,8 @@ async def logs(
         ),
     ] = False,
 ) -> None:
-    """Print a deployment's log after an offset, as a client reading it gets it,
-    then the offset the next read starts from."""
+    """Print a deployment's log after an offset, then the offset the next read
+    starts from."""
     async with (
         database_session_factory() as session_factory,
         session_factory() as session,

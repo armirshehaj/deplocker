@@ -1,7 +1,5 @@
-"""The browser's side of an OAuth2 login, played by the test client.
-
-The client keeps the cookies the API sets, as a browser does, so a callback it
-delivers carries the `state` cookie of the login it last started.
+"""The browser's side of an OAuth2 login, played by the test client, which keeps
+the cookies the API sets, the login's `state` among them.
 """
 
 from urllib.parse import parse_qs, urlparse

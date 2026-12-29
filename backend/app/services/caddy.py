@@ -46,10 +46,9 @@ class Route:
 
 
 class CaddyService:
-    """Routes domains to the deployed applications, through Caddy's admin API,
-    which `client` reaches. An application has one route at most, marked with
-    its container's name; the routes without such a mark are the Caddyfile's,
-    and the service leaves them alone."""
+    """Routes domains to the deployed applications through Caddy's admin API. An
+    application has one route at most, marked with its container's name; the
+    routes without a mark are the Caddyfile's, and are left alone."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self.client = client

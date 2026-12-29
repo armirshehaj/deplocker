@@ -333,9 +333,8 @@ async def probe(
 async def switch(
     application_id: Annotated[uuid.UUID, typer.Argument(help="The application's id.")],
 ) -> None:
-    """Hand an application's name to its next version: the container that serves
-    steps aside as the previous version and runs on, and the next version takes
-    the name."""
+    """Hand an application's name to its next version. The container that serves
+    runs on as the previous version."""
     try:
         async with docker_client() as client:
             stepped_aside = await DockerService(client).switch_to_next(application_id)

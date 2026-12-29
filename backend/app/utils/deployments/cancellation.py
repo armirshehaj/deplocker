@@ -21,9 +21,9 @@ class StopRequestedError(Exception):
 async def stop_requested(
     session: AsyncSession, deployment_id: uuid.UUID, lock: bool = False
 ) -> bool:
-    """Whether a deployment's record asks its pipeline to stop: a cancel was
-    requested, or another writer finished or deleted the record. With `lock`, the
-    row stays locked until the session's transaction ends."""
+    """Whether a deployment's record asks its pipeline to stop, as
+    StopRequestedError describes. With `lock`, the row stays locked until the
+    session's transaction ends."""
     query = select(DeploymentModel.status, DeploymentModel.cancel_requested_at).where(
         DeploymentModel.id == deployment_id
     )
@@ -41,10 +41,10 @@ async def stop_requested(
 async def cancel_when(
     should_stop: Callable[[], Awaitable[bool]], interval: float
 ) -> AsyncIterator[None]:
-    """Cancels the block it wraps once `should_stop`, called every `interval`
-    seconds, returns True, and raises StopRequestedError in place of that
-    cancellation. A call that fails is logged, and the next one tries again. A
-    cancellation from elsewhere, such as the API stopping, goes on as it is."""
+    """Cancels the block it wraps, and raises StopRequestedError, once
+    `should_stop`, called every `interval` seconds, returns True. A call that
+    fails is logged, and the next one tries again. A cancellation from elsewhere,
+    such as the API stopping, goes on as it is."""
     task = asyncio.current_task()
     assert task is not None, "cancel_when runs inside a task"
     asked = False
@@ -81,10 +81,9 @@ async def cancel_when(
 
 
 async def run_to_completion[T](awaitable: Awaitable[T]) -> T:
-    """Awaits `awaitable` to its end even when the task awaiting it is cancelled
-    meanwhile, then lets the cancellation go on, with the awaitable's error, if
-    any, as its cause. A write wrapped in it is never cut short, so its outcome
-    is known."""
+    """Awaits `awaitable` to its end even when the task awaiting it is cancelled,
+    then lets the cancellation go on. A write wrapped in it is never cut short, so
+    its outcome is known."""
     inner = asyncio.ensure_future(awaitable)
     cancelled = False
     while not inner.done():

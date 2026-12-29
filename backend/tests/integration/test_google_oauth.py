@@ -115,9 +115,8 @@ async def test_google_callback_existing_user_does_not_duplicate(
 async def test_google_callback_confirms_unconfirmed_account(
     client: AsyncClient, test_db_session: AsyncSession
 ) -> None:
-    """A callback for an email that signed up with a password but never
-    confirmed it should confirm the account, since Google verified the address,
-    and end the use of that password, which anyone could have chosen."""
+    """Google verified the address, which confirms the account and ends the use of
+    its password, which anyone could have chosen."""
 
     await client.post(
         "/auth/register",

@@ -18,9 +18,8 @@ class DeploymentRunner:
         self.tasks: set[asyncio.Task[None]] = set()
 
     def start(self, deployment_id: uuid.UUID) -> None:
-        """Starts a pending deployment and returns at once. The deployment's
-        record must be committed, since the pipeline reads it in a session of its
-        own."""
+        """Starts a pending deployment and returns at once. Its record must be
+        committed: the pipeline reads it in a session of its own."""
         task = asyncio.create_task(self._run(deployment_id))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)

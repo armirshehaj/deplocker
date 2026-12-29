@@ -18,10 +18,9 @@ async def follow_deployment(
     deployment_id: uuid.UUID,
     pipeline: asyncio.Future[None],
 ) -> AsyncIterator[DeploymentStatus | LogLine]:
-    """Each new status of a deployment and each new line of its log, as a client
-    polling them sees them: both are read every half second while `pipeline`
-    runs, and once more after it ends. A phase shorter than that interval may
-    pass unseen."""
+    """Each new status of a deployment and each new line of its log, read every
+    half second until `pipeline` ends, as a client polling them sees them. A phase
+    shorter than that may pass unseen."""
     shown = None
     offset = 0
     while True:
@@ -35,9 +34,8 @@ async def follow_deployment(
         events: list[DeploymentStatus | LogLine] = list(lines)
         if deployment.status != shown:
             shown = deployment.status
-            # The log holds the build's output, all written before the deployment
-            # moves past building: its lines follow the building status and
-            # precede any later one
+            # The whole log is written during the build, so its lines come after
+            # the building status and before any later one
             if shown == DeploymentStatus.BUILDING:
                 events.insert(0, shown)
             else:
@@ -54,10 +52,9 @@ async def follow_log(
     db_session: AsyncSession, deployment_id: uuid.UUID, offset: int
 ) -> AsyncIterator[DeploymentLogResponse]:
     """A deployment's log after `offset` bytes, read every half second until the
-    deployment has finished. Each read holds the lines written since the previous
-    one, if any, and the last read is `complete`. No database connection is held
-    from one read to the next. Raises InvalidLogOffsetError for an offset that is
-    not the start of a line."""
+    deployment has finished; the last read is `complete`. No database connection
+    is held between reads. Raises InvalidLogOffsetError for an offset that is not
+    the start of a line."""
     service = DeploymentService(db_session)
     while True:
         deployment = await db_session.get(

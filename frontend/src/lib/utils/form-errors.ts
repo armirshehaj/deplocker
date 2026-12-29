@@ -1,11 +1,10 @@
 import { FieldValues, Path, UseFormReturn } from "react-hook-form";
 import { FieldErrorsResponse } from "@/schemas/shared";
 
-// Shows the errors of a failed response under the form fields they concern, and
-// moves the cursor to the first, which scrolls it into view.
-// Returns true when every error has its field in the form; otherwise the caller
-// must show the error's text too. Each of the form's values needs an input, or
-// an error on it counts as shown while nothing displays it.
+// Shows a failed response's errors under the form fields they concern, and moves
+// the cursor to the first. Returns whether every error has a field in the form;
+// if not, the caller must show the error's text too. Each of the form's values
+// needs an input, or an error on it counts as shown while nothing displays it.
 export function showFieldErrors<T extends FieldValues>(
   form: Pick<UseFormReturn<T>, "getValues" | "setError">,
   errorBody: unknown,

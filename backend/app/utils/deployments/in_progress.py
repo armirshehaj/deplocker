@@ -10,10 +10,9 @@ async def deployment_in_progress(
     db_session: AsyncSession, *conditions: ColumnElement[bool]
 ) -> bool:
     """Whether a deployment of an application matching `conditions`, such as
-    `ApplicationModel.project_id == project_id`, has not finished: checked before
-    deleting them, since a pipeline is still at work on it. The applications'
-    rows stay locked until the session's transaction ends, so a deployment
-    requested meanwhile waits for the delete."""
+    `ApplicationModel.project_id == project_id`, has not finished. The
+    applications' rows stay locked until the session's transaction ends, so a
+    deployment requested meanwhile waits."""
     await db_session.execute(
         select(ApplicationModel.id).where(*conditions).with_for_update()
     )

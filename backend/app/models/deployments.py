@@ -75,9 +75,8 @@ class DeploymentModel(Base):
         ),
     )
 
-    # The status is the row's version: an UPDATE or DELETE applies only while the
-    # row still holds the status this session read, and raises StaleDataError
-    # otherwise, so no write rests on an outdated status
+    # The status is the row's version: an UPDATE or DELETE raises StaleDataError
+    # when the status has changed since this session read it
     __mapper_args__ = {"version_id_col": status, "version_id_generator": False}  # noqa: RUF012
 
     @validates("status")

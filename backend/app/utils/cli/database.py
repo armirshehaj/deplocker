@@ -8,9 +8,9 @@ from app.core.database import async_engine, async_session
 
 @asynccontextmanager
 async def database_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    """The API's session factory, for a command that reads or writes records.
-    The connections its sessions open belong to the command's event loop, so they
-    are closed on exit, before that loop closes."""
+    """The API's session factory, for a command that reads or writes records. Its
+    connections belong to the command's event loop, so they are closed before that
+    loop is."""
     try:
         yield async_session
     finally:

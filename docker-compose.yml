@@ -19,10 +19,8 @@ services:
     env_file: /etc/deplocker/.env
     environment:
       # Frontend origin used by the backend for email confirmation links and
-      # passkey checks. Pass-through form (no value): forwarded only when set
-      # on the host, so `make dev` can override it to the Vite dev server
-      # (http://localhost:5173). On a bare `up` the key is not injected and the
-      # value from the env_file above stays in effect.
+      # passkey checks. Without a value here, the host's applies when set, as
+      # `make dev` does for the Vite dev server, else the env_file's.
       - DEV_FRONTEND_URL
     volumes:
       - ./backend:/app

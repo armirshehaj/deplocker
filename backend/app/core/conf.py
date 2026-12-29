@@ -59,9 +59,8 @@ class Settings(BaseSettings):
     WEBAUTHN_RP_NAME: str = "Deplocker"
     WEBAUTHN_RP_ID: str = ""
 
-    # Limits on cloning a tenant's repository, which guard the server's time and
-    # disk: how long the clone may take, and how much space its history and
-    # files together may fill
+    # How long cloning a tenant's repository may take, and how much space its
+    # history and files together may fill
     GIT_CLONE_TIMEOUT_SECONDS: float = 300
     GIT_MAX_REPOSITORY_SIZE_MB: float = 500
 
@@ -69,13 +68,12 @@ class Settings(BaseSettings):
     # declares
     DOCKER_NETWORK: str = "deplocker-net"
 
-    # How long building an application's image may take, which guards the
-    # server's time
+    # How long building an application's image may take
     DOCKER_BUILD_TIMEOUT_SECONDS: float = 900
 
-    # The resources a new application's container may use, so that no
-    # application starves the server: memory in MB, and a number of the host's
-    # CPUs. Each application records its own limits from these when created
+    # The memory in MB, and the number of the host's CPUs, that a new
+    # application's container may use. Each application records its own limits
+    # from these when created
     DOCKER_MEMORY_LIMIT_MB: int = 512
     DOCKER_CPU_LIMIT: float = 1.0
 
@@ -90,9 +88,8 @@ class Settings(BaseSettings):
     # between the caddy and api containers
     CADDY_ADMIN_SOCKET: Path = Path("/run/caddy-admin/admin.sock")
 
-    # Where each deployment's build output is kept, one file per deployment, on
-    # the volume docker-compose.yml mounts there; and how much a file may hold,
-    # which guards the server's disk
+    # Where each deployment's build output is kept, on the volume
+    # docker-compose.yml mounts there, and how much one deployment's file may hold
     DEPLOYMENT_LOGS_DIR: Path = Path("/var/lib/deplocker/deployment-logs")
     DEPLOYMENT_LOG_MAX_BYTES: int = 10 * 1024 * 1024
 

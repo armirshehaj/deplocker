@@ -27,10 +27,10 @@ ANSWER_TYPES = {
 
 
 class LoggingMiddleware:
-    """Gives each request, a WebSocket's included, an id: the one its X-Request-ID
-    header holds, or a new one when that is missing or unusable. The answer
-    returns it in the same header, and every line logged meanwhile carries it.
-    Logs each answer with an error status, and each error no route handles."""
+    """Gives each request, a WebSocket's included, an id, which its answer and
+    every line logged meanwhile carry: the one in its X-Request-ID header, if
+    usable, or a new one. Logs each answer with an error status, and each error no
+    route handles."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app

@@ -1,8 +1,6 @@
-"""Stand-ins for the Git, Docker and Caddy services, which let tests of the deployment
-pipeline and of the `deplocker` commands run without a repository, a Docker
-daemon or Caddy. A `Gate` holds them at the start of a phase, so a test can look at the
-deployment or cancel it meanwhile, and `fail_at` has them fail in a phase with
-the error the real service raises there."""
+"""Stand-ins for the Git, Docker and Caddy services, so that tests need no
+repository, Docker daemon or Caddy. A `Gate` holds them at the start of a phase,
+and `fail_at` has them raise there the error the real service does."""
 
 import asyncio
 import secrets
@@ -51,10 +49,9 @@ STATS = ContainerStats(
 
 @dataclass
 class Gate:
-    """Holds the fake services the first time they reach the start of `phase`,
-    if any, until the test opens it: `reached` is set once a service gets there,
-    which then waits for `opened`. The fakes reach the deploying phase as they
-    start the new version, after the phase's restore."""
+    """Holds the fake services the first time they reach the start of `phase`, if
+    any: `reached` is set, and they wait for `opened`. The deploying phase counts
+    as reached when the new version starts, after the phase's restore."""
 
     phase: DeploymentStatus | None = None
     reached: asyncio.Event = field(default_factory=asyncio.Event)
@@ -102,14 +99,10 @@ class FakeContainer:
 
 
 class FakeDockerService(DockerService):
-    """Builds and runs nothing: records the images it builds, each build writing
-    `BUILD_OUTPUT`, the containers it runs by name, each of which serves at once,
-    and the ports it probes them on. It reaches no daemon: it finds, renames and
-    removes containers in its records, so the real switch and restore run on
-    them. `history` lists what it does to them, in order: each run, probe,
-    rename and removal, with the containers' names. While `unreachable`, it
-    reports neither a daemon version nor statistics, as when the daemon does not
-    run."""
+    """Records the images it builds, the containers it runs, by name, and the
+    ports it probes, without a daemon. The real switch and restore run on those
+    records. `history` lists each run, probe, rename and removal, in order. While
+    `unreachable`, it answers as when the daemon does not run."""
 
     def __init__(
         self, gate: Gate | None = None, fail_at: DeploymentStatus | None = None

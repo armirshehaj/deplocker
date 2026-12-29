@@ -22,18 +22,17 @@ class ConsoleFormatter(logging.Formatter):
 
 
 def drop_query(record: logging.LogRecord) -> bool:
-    """Shortens the address in a line of uvicorn's access log to its path: the
-    query may hold a confirmation link's token or a sign-in's code. A filter that
-    lets every line pass."""
+    """Drops the query from the address in uvicorn's access log: it may hold a
+    confirmation link's token or a sign-in's code. A filter that lets every line
+    pass."""
     client, method, address, *rest = cast("tuple[str, ...]", record.args)
     record.args = (client, method, address.partition("?")[0], *rest)
     return True
 
 
 def setup_logging() -> None:
-    """Sends every log line to the console and to app.log, with the ids of the
-    request and the deployment it was logged in. app.log holds JSON, and so does
-    the console in production."""
+    """Sends every log line to the console and to app.log. app.log holds JSON, and
+    so does the console in production."""
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.INFO)
 

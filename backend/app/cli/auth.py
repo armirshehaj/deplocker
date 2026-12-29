@@ -23,10 +23,9 @@ async def confirmation_link(
         str, typer.Argument(help="The account's username or email address.")
     ],
 ) -> None:
-    """Print the link that confirms an account, as its confirmation email carries
-    it, without sending an email. Whoever opens the link confirms the account. An
-    account that is confirmed, or was released unconfirmed, prints an error and
-    exits with status 1."""
+    """Print an account's confirmation link, without sending an email. Whoever
+    opens the link confirms the account. Fails for an account already confirmed,
+    or released unconfirmed."""
     async with (
         database_session_factory() as session_factory,
         session_factory() as session,

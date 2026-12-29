@@ -8,8 +8,8 @@ CADDY_TIMEOUT_SECONDS = 10
 
 def caddy_client() -> httpx.AsyncClient:
     """A client of Caddy's admin API, at the socket docker-compose.yml shares
-    between the caddy and api containers. It holds connections on the event loop
-    it is used on until it is closed, as `async with caddy_client()` does."""
+    between the caddy and api containers. Open it with `async with`, on the event
+    loop that uses it."""
     return httpx.AsyncClient(
         transport=httpx.AsyncHTTPTransport(
             uds=str(settings.CADDY_ADMIN_SOCKET),

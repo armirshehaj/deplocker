@@ -31,11 +31,10 @@ class RouteSync:
 async def sync_routes(
     session_factory: async_sessionmaker[AsyncSession], caddy: CaddyService
 ) -> RouteSync:
-    """Gives Caddy the route each application's record says it went live with,
-    and removes the routes no record names. An application whose deployment may be
-    going live is left alone, since its route changes before its record does. A
-    change Caddy refuses is reported and the others still apply; Caddy being out
-    of reach raises CaddyUnavailableError."""
+    """Gives Caddy the route each application's record names, and removes the
+    others. An application that may be going live is left alone, since its route
+    changes before its record does. A change Caddy refuses is reported and the
+    others still apply; Caddy being out of reach raises CaddyUnavailableError."""
     # Caddy is read before the database: in the other order, a deployment going
     # live in between would have its new route replaced by its former one
     held = {route.application_id: route for route in await caddy.list_routes()}

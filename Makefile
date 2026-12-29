@@ -116,9 +116,8 @@ $(BUILD_DEV_STAMP): $(COMPOSE_DEV_FILE) \
 
 # $(1) = frontend origin, passed to api as DEV_FRONTEND_URL
 #
-# Same --wait guard as `deploy`: fails as soon as api exits or turns unhealthy,
-# so the dev server never starts in front of a dead backend. The tail of api's
-# log is printed on failure, since compose itself only reports the exit code.
+# Fails as soon as api exits or turns unhealthy, so the dev server never starts in
+# front of a dead backend, and prints the tail of api's log.
 define start_dev_backend
 	DEV_FRONTEND_URL='$(1)' $(DC) -f $(COMPOSE_DEV_FILE) up -d \
 		--wait \
@@ -193,9 +192,8 @@ backend-test:
 		--abort-on-container-exit
 
 ## Check that the migrations, applied to an empty database, build the schema
-## the models describe. Teardown runs whatever the outcome: a surviving
-## database would keep the schema, and the next run would check against it
-## instead of building it from empty.
+## the models describe. The database is removed whatever the outcome, so the
+## next run starts from an empty one too.
 migrations-check:
 	$(DC_MIGRATIONS) run --rm --build api \
 		sh -c "uv run alembic upgrade head && uv run alembic check"; \
@@ -247,11 +245,9 @@ publish:
 
 ## Run the production stack on the images `build` made from IMAGE_SHA.
 ##
-## Deliberately not `preview`, which runs the development stack on the images
-## tagged `latest`. `api` and `ui` are `pull_policy: never`, so this runs the
-## local images `ci` built from IMAGE_SHA and never reaches the registry.
+## It runs the local images, never the registry's, and fails if api does not
+## become healthy.
 ##
-## --wait blocks until api reports healthy and fails the job if it does not.
 ## `up` leaves an unchanged caddy container running, so the reload applies the
 ## checked-out Caddyfile. The reload drops the deployed applications' routes,
 ## which the sync puts back; if the sync fails, the API retries it by itself.

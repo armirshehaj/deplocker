@@ -33,13 +33,12 @@ class DeploymentService:
         self.db_session = db_session
 
     async def create_deployment(self, application_id: uuid.UUID) -> DeploymentModel:
-        """Records a new deployment of an application, pending until a pipeline
-        runs it. The caller has checked that the application exists and may be
-        deployed by whoever asks.
+        """Records a pending deployment of an application, which the caller has
+        checked exists and may be deployed by whoever asks.
 
-        Raises DeploymentInProgressError while another deployment of the
-        application has not finished. IN_PROGRESS_INDEX decides rather than a
-        lookup beforehand, so of two simultaneous requests, one fails."""
+        Raises DeploymentInProgressError while another has not finished.
+        IN_PROGRESS_INDEX decides rather than a lookup beforehand, so of two
+        simultaneous requests, one fails."""
         new_deployment = DeploymentModel(application_id=application_id)
         self.db_session.add(new_deployment)
         try:
@@ -73,12 +72,10 @@ class DeploymentService:
         return await asyncio.to_thread(read_log, Path(deployment.log_uri), offset)
 
     async def cancel_deployment(self, deployment: DeploymentModel) -> None:
-        """Asks the pipeline running a deployment that has not finished to stop,
-        by recording when the cancel was requested; a request already recorded
-        stands. The pipeline, wherever it runs, then stops, cleans up after the
-        deployment and records it `cancelled`; until then, the deployment holds
-        its application. Raises DeploymentFinishedError for a deployment that has
-        finished, including one that finishes meanwhile."""
+        """Asks the pipeline running a deployment to stop; a request already
+        recorded stands. The deployment holds its application until the pipeline
+        has cleaned up and recorded it `cancelled`. Raises DeploymentFinishedError
+        for a deployment that has finished, even meanwhile."""
         deployment_id = deployment.id
         while deployment.status not in TERMINAL_STATUSES:
             if deployment.cancel_requested_at is not None:
@@ -106,8 +103,7 @@ class DeploymentService:
 
     async def delete_deployment(self, deployment: DeploymentModel) -> None:
         """Deletes a finished deployment's record, then its log file. Raises
-        DeploymentInProgressError for one that has not finished, which is
-        cancelled first."""
+        DeploymentInProgressError for one that has not finished."""
         if deployment.status not in TERMINAL_STATUSES:
             raise DeploymentInProgressError(
                 f"Deployment {deployment.id} is in progress"

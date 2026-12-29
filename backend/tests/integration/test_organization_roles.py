@@ -1,8 +1,6 @@
-"""Each organization role holds the powers of those below it: a MEMBER reads,
-deploys and cancels deployments, an ADMIN also creates and changes projects and
-applications, and an OWNER also deletes them and their deployments. A member
-below the required role gets a 403 rather than a 404: they can already read the
-resource, so there is nothing to hide."""
+"""Each organization role holds the powers of those below it. A member below the
+required role gets a 403 rather than a 404: they can already read the resource, so
+there is nothing to hide."""
 
 import uuid
 from collections.abc import Awaitable, Callable

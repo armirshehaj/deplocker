@@ -86,10 +86,9 @@ async def stream_deployment_log(
     auth_session: dict = Depends(get_current_session),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> None:
-    """Sends a deployment's log after `offset`, then each new line as the build
-    writes it, and closes once the deployment has finished. Every message is a
-    DeploymentLogResponse, whose `next_offset` a client that lost its connection
-    starts from again."""
+    """Sends a deployment's log after `offset`, then each new line, until the
+    deployment has finished. Every message is a DeploymentLogResponse, whose
+    `next_offset` a client that lost its connection starts from again."""
     service = DeploymentService(db_session)
     deployment = await service.get_deployment(auth_session["user_id"], id)
 

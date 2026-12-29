@@ -183,11 +183,10 @@ async def get_or_create_oauth_user(
 ) -> UserModel:
     """Resolve the provider's account to a local user, creating one if needed.
 
-    The database, not the lookup, enforces uniqueness: when a concurrent callback
-    creates the same user first, the insert raises `IntegrityError` and that
-    user is returned instead. A clash on the username or the default
-    organization's slug raises the same error but leaves no user to return, so
-    it ends in a 409 a retry would avoid; the logged constraint name tells these
+    The database enforces uniqueness, not the lookup: when a concurrent callback
+    creates the user first, the insert raises `IntegrityError` and that user is
+    returned. A taken username or organization slug raises it too, but leaves no
+    user to return, so it ends in a 409; the logged constraint name tells these
     cases apart.
     """
     db_user: UserModel | None = await db_session.scalar(
@@ -195,9 +194,9 @@ async def get_or_create_oauth_user(
     )
     if db_user:
         if not db_user.is_active:
-            # The provider verified the address, which confirms the account. Its
-            # password may be that of someone who signed up with another
-            # person's address, so a random one replaces it.
+            # The provider verified the address. The password may be that of
+            # someone who signed up with another person's address, so a random one
+            # replaces it.
             db_user.is_active = True
             db_user.password = get_password_hash(uuid.uuid4().hex)
             await db_session.commit()

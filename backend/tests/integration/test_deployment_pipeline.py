@@ -109,9 +109,8 @@ async def cancel(
 
 
 def hold_the_cleanup(docker: FakeDockerService) -> tuple[asyncio.Event, asyncio.Event]:
-    """Holds the first removal of a container there is, the cleanup's removal of
-    the deployment's new version, until the second event returned is set; the
-    first is set once that removal starts."""
+    """Holds the first removal of a container, the cleanup's, until the second
+    event returned is set; the first is set once that removal starts."""
     removing, release = asyncio.Event(), asyncio.Event()
     remove = docker._remove
 

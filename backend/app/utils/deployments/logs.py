@@ -23,12 +23,10 @@ def log_path(deployment_id: uuid.UUID) -> Path:
 
 
 class DeploymentLogWriter:
-    """Appends a deployment's output to its log file as it arrives, each line
-    preceded by the time it was written: `2026-12-07T16:21:47.870+00:00 #5 DONE
-    0.1s`. Each line reaches the file at once, so a reader sees it while the
-    build runs. A line that would take the file past `max_bytes`, by default
-    DEPLOYMENT_LOG_MAX_BYTES, is replaced by one saying the rest was dropped, and
-    nothing is written after it."""
+    """Appends each line of a deployment's output to its log file as it arrives,
+    preceded by the time: `2026-12-07T16:21:47.870+00:00 #5 DONE 0.1s`. A line
+    that would take the file past `max_bytes` is replaced by one saying the rest
+    was dropped, and nothing follows it."""
 
     def __init__(self, path: Path, max_bytes: int | None = None) -> None:
         self.path = path
@@ -76,11 +74,10 @@ class DeploymentLogWriter:
 
 
 def read_log(path: Path, offset: int) -> tuple[list[LogLine], int]:
-    """The whole lines of a log file after `offset` bytes, and the offset after
-    them, from which the next read goes on. A line still being written waits for
-    the next read, and a file not yet created reads as empty. Raises
-    InvalidLogOffsetError for an offset past the end of the file or in the middle
-    of a line."""
+    """The whole lines of a log file after `offset` bytes, and the offset the next
+    read starts from. A line still being written waits for that read, and a file
+    not yet created reads as empty. Raises InvalidLogOffsetError for an offset
+    past the end of the file or in the middle of a line."""
     try:
         with path.open("rb") as file:
             size = path.stat().st_size

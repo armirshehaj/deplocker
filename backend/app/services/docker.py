@@ -41,8 +41,8 @@ UNREACHABLE_STATUS = 900
 # waits out
 DAEMON_TIMEOUT_SECONDS = 60
 
-# How long the health check waits before it looks again at a container that does
-# not accept connections yet, and how long one attempt to connect may take
+# How long the health check waits between attempts to connect, and how long one
+# attempt may take
 HEALTH_CHECK_INTERVAL_SECONDS = 0.25
 CONNECT_TIMEOUT_SECONDS = 1
 
@@ -143,9 +143,9 @@ DOCKER_STATES = {
 
 @dataclass(frozen=True)
 class ContainerStatus:
-    """An application's container as the daemon reports it: its state, the exit
-    code of its last run once that run has ended, and how many times its
-    restart policy has started it again."""
+    """An application's container as the daemon reports it. `exit_code` is that of
+    its last run, once that run has ended; `restart_count` is how many times its
+    restart policy started it again."""
 
     state: ContainerState
     exit_code: int | None = None
@@ -197,12 +197,10 @@ class DockerService:
         tag: str,
         on_output: Callable[[str], Awaitable[None]] | None = None,
     ) -> Image:
-        """Builds `dockerfile` with BuildKit, on the files under `context`, into an
-        image tagged `tag`. Each line of the build's output goes to `on_output` as
-        it arrives.
-
-        Raises BuildError when the build fails, and BuildTimeoutError when it
-        outlasts `build_timeout`; both carry the build's last lines of output."""
+        """Builds `dockerfile` with BuildKit, on the files under `context`, into
+        an image tagged `tag`, passing each line of output to `on_output` as it
+        arrives. A BuildError, or a BuildTimeoutError after `build_timeout`
+        seconds, carries the last lines of output."""
         tail: deque[str] = deque(maxlen=BUILD_OUTPUT_TAIL_LINES)
         with tempfile.TemporaryDirectory(prefix="deplocker-build-") as scratch:
             id_file = Path(scratch) / "image-id"
@@ -237,11 +235,9 @@ class DockerService:
         limits: ResourceLimits,
         role: ContainerRole = ContainerRole.CURRENT,
     ) -> Container:
-        """Starts an application's container in `role` from `image`, with
-        `environment` as its environment variables, using no more than `limits`.
-        It joins the deployed applications' network under the container name of
-        `role` and publishes no port on the host, so it is reachable on that
-        network alone.
+        """Starts an application's container in `role` from `image`. Only the
+        deployed applications' network reaches it, by the container name of
+        `role`.
 
         Raises ImageNotFoundError when the daemon holds no `image`, and
         ContainerNameTakenError when the application already has a container in
@@ -287,19 +283,17 @@ class DockerService:
         return Container(id=container.id, name=name)
 
     async def stop_container(self, application_id: uuid.UUID) -> bool:
-        """Stops an application's container: it receives its stop signal, SIGTERM
-        unless its image names another, and is killed if it has not exited
-        `stop_timeout` seconds later. Returns whether the application had a
-        container."""
+        """Stops an application's container, killing it if it has not exited
+        `stop_timeout` seconds after its stop signal. Returns whether the
+        application had a container."""
         container = self._container(application_id)
         return await self._on_container(
             container.stop(t=self.stop_timeout), grace=self.stop_timeout
         )
 
     async def remove_container(self, application_id: uuid.UUID) -> bool:
-        """Stops an application's container as `stop_container` does, then removes
-        it. Returns whether the application had a container; one already gone is
-        not an error."""
+        """Stops an application's container, then removes it. Returns whether the
+        application had one."""
         return await self._remove(container_name(application_id))
 
     async def container_status(
@@ -327,9 +321,8 @@ class DockerService:
     async def container_logs(
         self, application_id: uuid.UUID, lines: int
     ) -> list[str] | None:
-        """The last `lines` lines, `LOG_TAIL_MAX_LINES` at most, that an
-        application's container wrote to its output and error streams. None when
-        the application has no container."""
+        """The last `lines` lines an application's container wrote,
+        `LOG_TAIL_MAX_LINES` at most, or None without a container."""
         read = self._container(application_id).log(
             stdout=True, stderr=True, tail=max(1, min(lines, LOG_TAIL_MAX_LINES))
         )
@@ -342,9 +335,8 @@ class DockerService:
         return "".join(output).splitlines()
 
     async def container_stats(self, application_id: uuid.UUID) -> ContainerStats | None:
-        """The CPU, memory and network an application's container uses. The daemon
-        measures the CPU over a second, and answers after it. None when the
-        application has no container, or one that does not run."""
+        """What an application's container uses, or None when none runs. The
+        daemon answers after a second, over which it measures the CPU."""
         read = self._container(application_id).stats(stream=False)
         try:
             (raw,) = await self._call(read)
@@ -364,11 +356,9 @@ class DockerService:
         connections on `port`, reaching it by name on the deployed applications'
         network.
 
-        Raises ContainerNotServingError when the application has no container in
-        `role`, when the container has exited since it started, even if its
-        restart policy started it again, or when `health_check_timeout` seconds
-        pass first, with the last attempt's error. The time limit counts the
-        attempts alone: each call to the daemon has its own."""
+        Raises ContainerNotServingError when there is no such container, when it
+        has exited, even if its restart policy started it again, or after
+        `health_check_timeout` seconds, with the last attempt's error."""
         name = container_name(application_id, role)
         before_serving = f"before accepting connections on port {port}"
         deadline = time.monotonic() + self.health_check_timeout
@@ -397,17 +387,14 @@ class DockerService:
             await asyncio.sleep(HEALTH_CHECK_INTERVAL_SECONDS)
 
     async def switch_to_next(self, application_id: uuid.UUID) -> bool:
-        """Hands the application's container name to its next version with two
-        renames: the container that serves becomes the previous version, which
-        runs on, then the next version takes the name. Returns whether a container
-        served and stepped aside; without one, the next version takes the name
-        alone.
+        """Hands the application's container name to its next version. The version
+        that serves, if any, steps aside as the previous one and runs on. Returns
+        whether one did.
 
-        Raises DaemonError with status 404 when the application has no next
-        version, and 409 when a container serves while its previous version is
-        still there. When the next version cannot take the name, the container
-        that stepped aside takes it back before the error is raised. When the
-        daemon does not answer, the switch may be left done or half done."""
+        Raises DaemonError with status 404 without a next version, and 409 when a
+        version serves while a previous one is still there. After an error, the
+        version that stepped aside takes the name back, unless the daemon no
+        longer answers, which may leave the switch done or half done."""
         name = container_name(application_id)
         next_version = container_name(application_id, ContainerRole.NEXT)
         previous = container_name(application_id, ContainerRole.PREVIOUS)
@@ -430,20 +417,15 @@ class DockerService:
     async def restore_containers(
         self, application_id: uuid.UUID, recorded: str | None
     ) -> str | None:
-        """Leaves an application one container at most, under its name: the
-        previous version takes the name back unless the `recorded` container holds
-        it, then the next and previous versions are removed. Returns the id of the
-        container that holds the name afterwards, or None when none does.
+        """Leaves an application one container at most, under its name, and
+        returns its id. The previous version takes the name back unless the
+        `recorded` container holds it, and every other container is removed.
+        Without a previous version, the container that holds the name keeps it.
 
-        A container under the name that is not the recorded one makes way as the
-        next version, and so is removed, when a previous version takes the name
-        back; otherwise it keeps the name. The name is given back before anything
-        is removed. A restore cut short by an error leaves containers the next one
-        restores, and a restore of restored containers changes nothing.
-
-        Raises DaemonError with status 409, before changing anything, when a
-        container the record does not name holds the name while both a previous
-        and a next version are there."""
+        A restore repairs what an earlier one cut short left, and changes nothing
+        once done. It raises DaemonError with status 409, before changing
+        anything, when a container that is not the recorded one holds the name
+        while both a previous and a next version are there."""
         name = container_name(application_id)
         next_version = container_name(application_id, ContainerRole.NEXT)
         previous = container_name(application_id, ContainerRole.PREVIOUS)
@@ -455,6 +437,7 @@ class DockerService:
                     await self._rename(name, next_version)
                 await self._rename(previous, name)
                 holder = previous_id
+        # Only once the name is given back
         await self._remove(next_version)
         await self._remove(previous)
         return holder
@@ -477,9 +460,8 @@ class DockerService:
         return str(attributes["Id"])
 
     async def _rename(self, name: str, new_name: str) -> None:
-        """Renames the container named `name` to `new_name`. Raises DaemonError,
-        with status 404 when no container is named `name`, and 409 when another
-        container holds `new_name`."""
+        """Renames a container. Raises DaemonError, with status 404 when there is
+        none named `name`, and 409 when another holds `new_name`."""
         await self._call(self.client.containers.container(name).rename(new_name))
 
     async def _remove(self, name: str) -> bool:
@@ -494,9 +476,8 @@ class DockerService:
         return await self._on_container(remove(), grace=self.stop_timeout)
 
     async def _on_container(self, operation: Awaitable[None], grace: float) -> bool:
-        """Awaits `operation` on an application's container as `_call` does, and
-        returns whether the container existed: absent when the operation starts,
-        or gone before it ends."""
+        """Awaits `operation` as `_call` does, and returns False when its
+        container is missing or disappears meanwhile."""
         try:
             await self._call(operation, grace)
         except DaemonError as error:
@@ -523,9 +504,8 @@ class DockerService:
             *arguments,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            # A process group of its own, so that the buildx plugin the command
-            # starts stops along with it; the daemon cancels a build whose client
-            # is gone
+            # A process group of its own, so that the buildx plugin stops along
+            # with the command; the daemon cancels a build whose client is gone
             start_new_session=True,
         )
         assert process.stdout is not None
@@ -555,9 +535,8 @@ class DockerService:
 
     @staticmethod
     async def _connection_error(host: str, port: int) -> str | None:
-        """Why an attempt to connect to `host` on `port` failed, such as
-        "Connection refused", or None when the connection opened, which is then
-        closed at once."""
+        """Why connecting to `host` on `port` failed, such as "Connection
+        refused", or None when it succeeded."""
         try:
             async with asyncio.timeout(CONNECT_TIMEOUT_SECONDS):
                 _, writer = await asyncio.open_connection(host, port)
@@ -580,10 +559,10 @@ class DockerService:
         return None
 
     async def _call[T](self, operation: Awaitable[T], grace: float = 0) -> T:
-        """Awaits `operation` on the daemon, which has `daemon_timeout` seconds to
-        answer beyond the `grace` period the operation waits out. Raises
-        DockerUnavailableError when the daemon cannot be reached or does not answer
-        in time, and DaemonError when it refuses the operation."""
+        """Awaits `operation` on the daemon for `daemon_timeout` seconds at most,
+        beyond the `grace` period it waits out. Raises DockerUnavailableError when
+        the daemon cannot be reached or does not answer in time, and DaemonError
+        when it refuses."""
         limit = self.daemon_timeout + grace
         try:
             async with asyncio.timeout(limit):

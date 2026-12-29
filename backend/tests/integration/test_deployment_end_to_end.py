@@ -1,7 +1,6 @@
-"""Deployments as a client drives them, from the deploy request to a serving
-container: the requests go through the API, a real runner runs the pipeline, git
-clones a repository on the test's disk, and the image is built and run on the
-host's Docker daemon, and served on its domain by the test stack's Caddy."""
+"""Deployments as a client drives them, from the deploy request to a container
+serving on its domain, with a real runner, git, Docker daemon and Caddy. The
+repository is on the test's disk."""
 
 import asyncio
 import itertools
@@ -120,10 +119,8 @@ async def api(
     caddy: httpx.AsyncClient,
 ) -> AsyncIterator[AsyncClient]:
     """A client of the API, signed in as the owner of `committed_application`'s
-    organization. Each request has a session of its own, and deployments run on a
-    real runner, which clones over file:// and builds and runs on the host's
-    daemon. Afterwards the runner stops, and the containers and images of the
-    applications deployed are removed."""
+    organization, whose deployments run on a real runner. Afterwards the runner
+    stops, and the containers and images of the applications deployed are removed."""
 
     async def session_per_request() -> AsyncIterator[AsyncSession]:
         async with committed_session_factory() as session:
@@ -178,9 +175,9 @@ async def application_id(
 async def remove_deployed(
     session_factory: async_sessionmaker[AsyncSession], docker: aiodocker.Docker
 ) -> None:
-    """Removes the containers, under each role's name, and the images of every
-    application the database holds, which are the test's alone:
-    `committed_session_factory` deletes every row after each test."""
+    """Removes the containers and images of every application the database holds,
+    which are the test's alone: `committed_session_factory` deletes every row
+    after each test."""
     async with session_factory() as session:
         application_ids = (await session.scalars(select(ApplicationModel.id))).all()
         tags = (await session.scalars(select(DeploymentModel.image_tag))).all()
@@ -233,9 +230,8 @@ async def deploy(api: AsyncClient, application_id: uuid.UUID) -> dict[str, Any]:
 
 
 async def until_logged(api: AsyncClient, deployment_id: uuid.UUID, text: str) -> None:
-    """Waits until a build step of the deployment prints `text`, read from its
-    log as a client reads it. Fails with the deployment's error if it finishes
-    first."""
+    """Waits until a build step of the deployment prints `text`, and fails with
+    the deployment's error if it finishes first."""
     offset = 0
     async with asyncio.timeout(DEPLOYMENT_TIMEOUT_SECONDS):
         while True:
@@ -287,9 +283,8 @@ async def until_removed(docker: aiodocker.Docker, container: str) -> None:
 
 async def answer(application_id: uuid.UUID) -> str:
     """What the application answers on a new connection to the address its name
-    resolves to: its page, NO_LOOKUP when the name resolves to no address, the
-    error of a request that fails, or the status of an answer that is not a
-    success."""
+    resolves to: its page, the error or status of a failed request, or NO_LOOKUP
+    when the name resolves to no address."""
     try:
         addresses = await asyncio.get_running_loop().getaddrinfo(
             container_name(application_id),

@@ -24,14 +24,11 @@ DOMAIN_CONSTRAINT = "ix_applications_domain"
 async def commit_unless_name_taken(
     db_session: AsyncSession, name_message: str, domain_message: str | None = None
 ) -> None:
-    """Commit, answering 409 if a name, slug or application's domain is already
-    taken.
+    """Commit, answering 409 if a name, slug or application's domain is taken.
 
-    The answer has the shape of a 422 and names the request's field: `name`, for
-    a slug too, or `domain`, each with its own message.
-
-    The constraint decides rather than a lookup beforehand, so a concurrent
-    request taking the same name in between still gets a 409, not a 500.
+    The answer has the shape of a 422 and names the request's field: `name`, for a
+    slug too, or `domain`. The constraint decides rather than a lookup beforehand,
+    so a concurrent request taking the same name still gets a 409, not a 500.
     """
     try:
         await db_session.commit()

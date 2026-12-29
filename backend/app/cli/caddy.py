@@ -30,8 +30,8 @@ async def add(
         ),
     ],
 ) -> None:
-    """Route a domain to an application's container, in place of the route the
-    application had. The API's next sync, seconds later, puts back the route the
+    """Route a domain to an application's container, replacing the application's
+    route. The API's next sync, seconds later, puts back the route the
     application's record names."""
     try:
         domain = ensure_hostname(domain)
@@ -83,10 +83,8 @@ async def routes() -> None:
 @app.command()
 @async_command
 async def sync() -> None:
-    """Match Caddy's routes to the database, as the API does every few seconds:
-    each deployed application gets the route it went live with, and any other
-    application's route is removed. A route Caddy refuses is reported, and the
-    command exits with status 1."""
+    """Match Caddy's routes to the database, as the API does every few seconds. A
+    route Caddy refuses is reported, and the command exits with status 1."""
     try:
         async with (
             database_session_factory() as session_factory,

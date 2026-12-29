@@ -63,18 +63,17 @@ async def committed_session_factory() -> AsyncGenerator[
 ]:
     """
     Opens sessions on the test database whose commits persist, for a test whose
-    work spans several transactions. Bound to the engine rather than to the
-    per-test transaction, `test_session`'s sessions commit for real.
+    work spans several transactions. Every table's rows are deleted after the
+    test.
 
-    Every table's rows are deleted after the test, with DELETE rather than
-    TRUNCATE, which would wait on the locks of the per-test transaction. A test
-    using it writes nothing through `test_db_session`: a row lock that open
-    transaction holds would keep the deletion waiting for good.
+    A test using it writes nothing through `test_db_session`, whose row locks
+    would keep that deletion waiting for good.
     """
     yield test_session
 
     async with test_engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
+            # TRUNCATE would wait on the locks of the per-test transaction
             await conn.execute(table.delete())
 
 

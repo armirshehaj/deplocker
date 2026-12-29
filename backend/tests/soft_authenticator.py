@@ -1,8 +1,5 @@
-"""A minimal WebAuthn authenticator, so passkey tests exercise real verification.
-
-It produces the attestation and assertion structures a browser would hand the
-API — `fmt: "none"` attestation over an ES256 key — which keeps the signature,
-challenge and RP ID checks inside `webauthn` live in the tests instead of mocked.
+"""A minimal WebAuthn authenticator, so that passkey tests run the real signature,
+challenge and RP ID checks of `webauthn` instead of mocks.
 """
 
 import hashlib
