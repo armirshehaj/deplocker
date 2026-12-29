@@ -74,6 +74,7 @@ async def test_registration_stores_the_credential(
     passkey = await enrol_passkey()
 
     assert passkey["name"] == "MacBook Touch ID"
+    assert passkey["created_at"].endswith("Z")
     assert passkey["last_used_at"] is None
 
     stored = await test_db_session.scalar(
@@ -221,6 +222,9 @@ async def test_login_with_an_enrolled_passkey_opens_a_session(
     await test_db_session.refresh(stored)
     assert stored.sign_count == 1
     assert stored.last_used_at is not None
+
+    (passkey,) = (await authenticated_client.get("/auth/passkeys")).json()
+    assert passkey["last_used_at"].endswith("Z")
 
 
 @pytest.mark.anyio

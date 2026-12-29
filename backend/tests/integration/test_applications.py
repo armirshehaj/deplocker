@@ -1,13 +1,16 @@
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 
 import pytest
 from faker import Faker
 from httpx import AsyncClient, Response
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import redis
 from app.core.conf import settings
+from app.models import ApplicationModel
 from app.schemas.applications import ApplicationResponse
 from app.services.docker import ResourceLimits
 from tests.deployment_fakes import FakeDockerService
@@ -171,6 +174,29 @@ async def test_get_application_by_id(
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
+
+
+@pytest.mark.anyio
+async def test_an_applications_times_are_sent_in_utc(
+    application_create_test: Response,
+    authenticated_client: AsyncClient,
+    test_db_session: AsyncSession,
+) -> None:
+    application_id = application_create_test.json()["id"]
+    application = await test_db_session.get_one(
+        ApplicationModel, uuid.UUID(application_id)
+    )
+    application.last_deployed_at = datetime(2026, 12, 28, 20, 15, 55)
+    await test_db_session.commit()
+    await test_db_session.refresh(application)
+
+    response = await authenticated_client.get(f"/applications/{application_id}")
+
+    assert response.status_code == 200
+    shown = response.json()
+    assert shown["last_deployed_at"] == "2026-12-28T20:15:55Z"
+    assert shown["created_at"].endswith("Z")
+    assert shown["updated_at"].endswith("Z")
 
 
 @pytest.mark.anyio

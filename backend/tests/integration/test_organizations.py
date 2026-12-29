@@ -102,6 +102,19 @@ async def test_create_organization_ignores_a_user_id_in_the_body(
 
 
 @pytest.mark.anyio
+async def test_an_organizations_times_are_sent_in_utc(
+    authenticated_client: AsyncClient,
+) -> None:
+    response = await authenticated_client.post(
+        "/orgs/create", json={"name": "Second organization"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["created_at"].endswith("Z")
+    assert response.json()["updated_at"].endswith("Z")
+
+
+@pytest.mark.anyio
 async def test_list_organizations_returns_only_the_callers(
     authenticated_client: AsyncClient,
     test_db_session: AsyncSession,

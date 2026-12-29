@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import urlencode
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import redis
 from app.models import UserModel
 from app.schemas.auth import SessionData, UserRegisterResponse, UserRole
 from app.utils.auth.confirmation import CONFIRMATION_WINDOW
@@ -382,6 +384,7 @@ async def test_login(client: AsyncClient) -> None:
         assert schema_object.email == REGISTER_PAYLOAD["email"]
         assert schema_object.role == UserRole.USER
         assert type(schema_object.created_at) is datetime
+        assert response_data["created_at"].endswith("Z")
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
@@ -417,9 +420,30 @@ async def test_session_check(client: AsyncClient) -> None:
         assert schema_object.username == REGISTER_PAYLOAD["username"]
         assert schema_object.role == UserRole.USER
         assert type(schema_object.created_at) is datetime
+        assert response_data["created_at"].endswith("Z")
 
     except ValidationError as e:
         pytest.fail(f"Response validation failed: {e.errors()}")
+
+
+@pytest.mark.anyio
+async def test_a_session_stored_without_a_zone_is_read_in_utc(
+    client: AsyncClient,
+) -> None:
+    session = {
+        "user_id": 1,
+        "username": REGISTER_PAYLOAD["username"],
+        "email": REGISTER_PAYLOAD["email"],
+        "role": "user",
+        "created_at": "2026-12-28T20:15:55.767398",
+    }
+    await redis.client.set("session:without-a-zone", json.dumps(session))
+    client.cookies.set("session_id", "without-a-zone")
+
+    response = await client.get("/auth/session/check")
+
+    assert response.status_code == 200
+    assert response.json() == {**session, "created_at": "2026-12-28T20:15:55.767398Z"}
 
 
 @pytest.mark.anyio

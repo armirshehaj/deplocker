@@ -1,10 +1,10 @@
 import uuid
-from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel
 
 from app.utils.text.slug_generator import SluggableName
+from app.utils.times.utc import UtcDatetime
 
 
 class OrganizationRole(Enum):
@@ -22,8 +22,8 @@ class OrganizationResponse(BaseModel):
     owner_id: int
     name: str
     slug: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
 class OrganizationSummary(BaseModel):

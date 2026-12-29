@@ -1,9 +1,10 @@
 import uuid
-from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.utils.times.utc import UtcDatetime
 
 # Letters, digits, dots, underscores and hyphens. Without an @, a username cannot
 # pass for an email address at login, which accepts either.
@@ -55,9 +56,9 @@ class UserUpdate(BaseModel):
 
 
 class UserResponse(UserBase, UserRegister):
-    created_at: datetime
-    updated_at: datetime
-    last_login: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    last_login: UtcDatetime
     is_active: bool
 
 
@@ -66,7 +67,7 @@ class SessionData(BaseModel):
     username: str
     email: EmailStr
     role: UserRole
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class PasskeyRegistration(BaseModel):
@@ -85,7 +86,7 @@ class PasskeyAuthentication(BaseModel):
 class PasskeyResponse(BaseModel):
     id: uuid.UUID
     name: str
-    created_at: datetime
-    last_used_at: datetime | None
+    created_at: UtcDatetime
+    last_used_at: UtcDatetime | None
 
     model_config = ConfigDict(from_attributes=True)

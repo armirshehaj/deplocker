@@ -4,6 +4,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
+from app.utils.times.utc import UtcDatetime
+
 
 class DeploymentStatus(StrEnum):
     PENDING = "pending"
@@ -24,9 +26,9 @@ class DeploymentResponse(BaseModel):
     id: uuid.UUID
     application_id: uuid.UUID
     status: DeploymentStatus
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    cancel_requested_at: datetime | None = None
+    started_at: UtcDatetime | None = None
+    completed_at: UtcDatetime | None = None
+    cancel_requested_at: UtcDatetime | None = None
     commit_hash: str | None = None
     commit_subject: str | None = None
     image_tag: str | None = None

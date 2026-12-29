@@ -63,6 +63,8 @@ async def test_get_project_by_id(
         assert schema_object.status == ProjectStatus.ACTIVE
         assert type(schema_object.created_at) is datetime
         assert type(schema_object.updated_at) is datetime
+        assert response_data["created_at"].endswith("Z")
+        assert response_data["updated_at"].endswith("Z")
 
     except ValidationError as e:
         pytest.fail(f"Response data is invalid: {response_data}:{e.errors()}")

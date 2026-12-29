@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -212,6 +213,32 @@ async def test_deployment_records_its_commit_image_container_and_failure_reason(
 
 
 @pytest.mark.anyio
+async def test_a_deployments_times_are_sent_in_utc(
+    authenticated_client: AsyncClient,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    deployment = await test_db_session.get_one(
+        DeploymentModel, uuid.UUID(deployment_id)
+    )
+    deployment.started_at = datetime(2026, 12, 28, 20, 15, 55)
+    deployment.cancel_requested_at = datetime(2026, 12, 28, 20, 16, 10)
+    deployment.completed_at = datetime(2026, 12, 28, 20, 16, 12)
+    await test_db_session.commit()
+
+    response = await authenticated_client.get(f"/deployments/{deployment_id}")
+
+    assert response.status_code == 200
+    shown = response.json()
+    assert shown["started_at"] == "2026-12-28T20:15:55Z"
+    assert shown["cancel_requested_at"] == "2026-12-28T20:16:10Z"
+    assert shown["completed_at"] == "2026-12-28T20:16:12Z"
+
+
+@pytest.mark.anyio
 async def test_a_status_write_based_on_a_stale_read_raises(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_deployment_id: uuid.UUID,
@@ -323,7 +350,7 @@ async def test_a_client_reads_a_deployment_log_after_its_last_offset(
     response = await authenticated_client.get(logs_url)
     first_read = response.json()
     assert [line["line"] for line in first_read["lines"]] == ["#1 first", "#2 second"]
-    assert all(line["logged_at"] for line in first_read["lines"])
+    assert all(line["logged_at"].endswith("Z") for line in first_read["lines"])
     assert first_read["complete"] is False
 
     deployment = await test_db_session.get_one(

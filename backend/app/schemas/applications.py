@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, NonNegativeInt, field_validator
@@ -7,6 +6,7 @@ from pydantic import BaseModel, NonNegativeInt, field_validator
 from app.utils.domains.hostnames import Hostname
 from app.utils.git.urls import RepositoryUrl
 from app.utils.text.slug_generator import SluggableName
+from app.utils.times.utc import UtcDatetime
 
 
 class AppStatus(Enum):
@@ -81,6 +81,6 @@ class ApplicationResponse(ApplicationCreate):
     # The container the application runs, and the image it was started from
     container_id: str | None = None
     image_tag: str | None = None
-    created_at: datetime
-    updated_at: datetime
-    last_deployed_at: datetime | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    last_deployed_at: UtcDatetime | None = None
