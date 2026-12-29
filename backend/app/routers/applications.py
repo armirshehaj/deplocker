@@ -12,6 +12,7 @@ from app.schemas.applications import (
     ApplicationCreate,
     ApplicationResponse,
     ApplicationStatsResponse,
+    ApplicationSummary,
     ApplicationUpdate,
 )
 from app.schemas.deployments import DeploymentResponse
@@ -83,7 +84,7 @@ async def create_application(
 @router.get(
     "",
     summary="List applications, optionally filtered by project and name",
-    response_model=list[ApplicationResponse],
+    response_model=list[ApplicationSummary],
 )
 async def list_applications(
     project_id: uuid.UUID | None = None,

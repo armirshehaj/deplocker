@@ -26,13 +26,13 @@ class ApplicationBase(BaseModel):
     branch: str = "main"
     dockerfile_path: str = "./Dockerfile"
     port: NonNegativeInt = 8000
-    env_vars: dict[str, str]
     domain: Hostname
     desired_replicas: int = 1
+    project_id: uuid.UUID
 
 
 class ApplicationCreate(ApplicationBase):
-    project_id: uuid.UUID
+    env_vars: dict[str, str]
 
 
 class ApplicationUpdate(BaseModel):
@@ -69,7 +69,10 @@ class ApplicationStatsResponse(BaseModel):
     network_sent_mb: float
 
 
-class ApplicationResponse(ApplicationCreate):
+class ApplicationSummary(ApplicationBase):
+    """An application as a list shows it: without its environment variables,
+    which can hold secrets."""
+
     id: uuid.UUID
     slug: str
     # Validated when written, not when read
@@ -84,3 +87,7 @@ class ApplicationResponse(ApplicationCreate):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     last_deployed_at: UtcDatetime | None = None
+
+
+class ApplicationResponse(ApplicationSummary):
+    env_vars: dict[str, str]

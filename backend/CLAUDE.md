@@ -67,6 +67,7 @@ Both OAuth2 logins send the provider a random `state` and keep a copy in an `oau
 
 - `Base` (`app/core/database.py`) is the SQLAlchemy declarative base; all models inherit from it and get a `to_dict()` helper.
 - Schemas (`app/schemas/`) are Pydantic models used for request validation and response serialization — they are separate from SQLAlchemy models.
+- Lists of applications answer with `ApplicationSummary`, which has no environment variables, since one can hold a secret; only the answers about one application, `ApplicationResponse`, carry them.
 - The API sends times in UTC with their zone, ending in `Z`. The database holds times in UTC without a zone, so code fills them with `func.now()`, never Python's `datetime.now()`, and response schemas type them as `UtcDatetime` (`app/utils/times/utc.py`).
 - Slugs are auto-generated via `generate_slug()` (`app/utils/text/slug_generator.py`) when creating Projects, Applications, and Organizations.
 - Names and slugs are unique within their parent: a project's per organization, an application's per project. An organization's name is a free display label and its slug a global handle (the default organization's gets a numeric suffix on collision). Request schemas type names as `SluggableName`, so a name `generate_slug()` rejects is a 422.

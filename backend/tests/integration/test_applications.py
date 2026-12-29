@@ -71,6 +71,25 @@ async def test_list_applications(
 
 
 @pytest.mark.anyio
+async def test_a_list_of_applications_leaves_out_their_environment_variables(
+    application_factory: Callable, authenticated_client: AsyncClient
+) -> None:
+    application = await application_factory(
+        name="Deplocker API",
+        description=fake.sentence(),
+        git_url=fake.url(),
+        env_vars={"API_TOKEN": "s3cr3t-token"},
+        domain=fake.domain_name(),
+    )
+
+    listed = await authenticated_client.get("/applications")
+    assert listed.status_code == 200
+    assert [a["id"] for a in listed.json()] == [application.json()["id"]]
+    assert "env_vars" not in listed.json()[0]
+    assert "s3cr3t-token" not in listed.text
+
+
+@pytest.mark.anyio
 async def test_list_applications_of_a_project(
     authenticated_client: AsyncClient,
     application_create_test: Response,
