@@ -198,7 +198,7 @@ async def deploy_application(
     except DeploymentInProgressError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A deployment of this application is in progress",
+            detail="This application is already deploying",
         ) from error
     runner.start(deployment.id)
 

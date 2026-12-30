@@ -92,20 +92,29 @@ export const parameteredEndpoints: Record<string, RequestParams> = {
   [`${API_URL}/applications/:id`]: {
     method: "GET",
   },
+  [`${API_URL}/applications/:id/deploy`]: {
+    method: "POST",
+  },
+  [`${API_URL}/deployments/:id`]: {
+    method: "GET",
+  },
 };
 
 export function resolveEndpointConfig(url: string): RequestParams {
   if (parameterLessEndpoints[url]) return parameterLessEndpoints[url];
 
+  const path = url.replace(API_URL, "");
+
   for (const [pattern, config] of Object.entries(parameteredEndpoints)) {
     const relativePattern = pattern.replace(API_URL, "");
 
-    // Each :param matches one path segment; the query string's `?` matches literally
+    // Matches the whole path: each :param is one path segment, and the query
+    // string's `?` is literal
     const regex = new RegExp(
-      relativePattern.replace(/:\w+/g, "[^/]+").replace("?", "\\?"),
+      `^${relativePattern.replace(/:\w+/g, "[^/]+").replace("?", "\\?")}$`,
     );
 
-    if (regex.test(url)) return config;
+    if (regex.test(path)) return config;
   }
 
   throw new Error(`Configuration not found for the endpoint: ${url}`);

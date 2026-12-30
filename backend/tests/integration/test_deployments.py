@@ -67,9 +67,7 @@ async def test_a_deploy_request_during_a_deployment_is_refused(
     response = await authenticated_client.post(f"/applications/{application_id}/deploy")
 
     assert response.status_code == 409
-    assert response.json() == {
-        "detail": "A deployment of this application is in progress"
-    }
+    assert response.json() == {"detail": "This application is already deploying"}
     deployment_runner.start.assert_called_once_with(uuid.UUID(first_id))
 
 

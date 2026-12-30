@@ -87,11 +87,10 @@ function ApplicationCreateForm({
           <Plus /> Create application
         </Button>
       </DialogTrigger>
-      {/* Scrolls when the form is taller than the window */}
-      <DialogContent className="max-h-[calc(100%-2rem)] overflow-y-auto">
+      <DialogContent className="flex max-h-[calc(100%-2rem)] flex-col">
         <form
           onSubmit={form.handleSubmit(onSubmit)}
-          className="flex flex-col gap-6"
+          className="flex min-h-0 flex-col gap-6"
         >
           <DialogHeader>
             <DialogTitle>Create a new application</DialogTitle>
@@ -99,7 +98,8 @@ function ApplicationCreateForm({
               Built from the Dockerfile in its Git repository
             </DialogDescription>
           </DialogHeader>
-          <FieldGroup>
+          {/* In a small window the fields scroll, between the title and Create */}
+          <FieldGroup className="-mx-6 w-auto overflow-y-auto px-6 pb-1">
             <InputField
               control={form.control}
               name="name"

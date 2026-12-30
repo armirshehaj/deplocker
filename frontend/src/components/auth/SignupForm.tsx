@@ -57,7 +57,7 @@ export function SignupForm({ ...props }: React.ComponentProps<typeof Card>) {
     if (!username || username.length < 3) return;
     const timer = setTimeout(async () => {
       const request = new HttpRequest(
-        `${API_URL}/auth/check-username?username=${username}`,
+        `${API_URL}/auth/check-username?username=${encodeURIComponent(username)}`,
       );
       const [result, error] = await request.send(UsernameAvailabilty);
       if (result) {

@@ -1,7 +1,8 @@
 import { Button } from "@/components/shadcn/button";
 import useAPIOnMount from "@/lib/hooks/api";
+import useDeploy from "@/lib/hooks/deployment";
 import { ApplicationDetails as ApplicationDetailsSchema } from "@/schemas/applications";
-import { AppWindow, Eye, EyeOff } from "lucide-react";
+import { AppWindow, Eye, EyeOff, Loader2, Rocket } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import MainHeader from "../sections/MainHeader";
@@ -85,10 +86,16 @@ interface ApplicationPageProps {
 function ApplicationPage({ projectId, applicationId }: ApplicationPageProps) {
   // The id comes from the browser's address, where a link can put any text.
   // Encoded, it cannot lead to another address of the API.
-  const [application, error] = useAPIOnMount(
+  const [application, error, reload] = useAPIOnMount(
     `${API_URL}/applications/${encodeURIComponent(applicationId)}`,
     ApplicationDetailsSchema,
   );
+  const {
+    deployment,
+    error: deployError,
+    deploying,
+    deploy,
+  } = useDeploy(reload);
   const variables = Object.entries(application?.env_vars ?? {});
 
   return (
@@ -102,11 +109,38 @@ function ApplicationPage({ projectId, applicationId }: ApplicationPageProps) {
       {error && <p className="px-6 text-sm text-destructive">{error}</p>}
       {application && (
         <>
-          <MainHeader
-            titleIcon={<AppWindow />}
-            title={application.name}
-            subtitle={application.description}
-          />
+          <div>
+            <MainHeader
+              titleIcon={<AppWindow />}
+              title={application.name}
+              subtitle={application.description}
+              actionButton={
+                <Button
+                  type="button"
+                  className="cursor-pointer"
+                  disabled={deploying}
+                  onClick={() => deploy(application.id)}
+                >
+                  {deploying ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <Rocket />
+                  )}
+                  Deploy
+                </Button>
+              }
+            />
+            {/* Always on the page, so that screen readers announce each status */}
+            <p role="status" className="px-6 text-sm">
+              {deployment &&
+                `Deployment: ${deployment.status.replace("_", " ")}`}
+            </p>
+            {deployError && (
+              <p role="alert" className="px-6 text-sm text-destructive">
+                {deployError}
+              </p>
+            )}
+          </div>
           <dl className="px-6">
             <Detail label="Status">{application.status}</Detail>
             <Detail label="Domain">
