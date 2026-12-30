@@ -124,6 +124,8 @@ The stack runs no task queue or worker: deployments, the only work beyond a requ
 
 A deployment in progress is not deleted, nor the application or project that holds it: those routes answer 409, through `deployment_in_progress` (`app/utils/deployments/in_progress.py`).
 
+**Listing.** `GET /deployments?org_id=<id>` returns every deployment of an organization's applications, newest first, as a `DeploymentListItem`, which adds the names of its application and project.
+
 **Logs.** A deployment's build output goes to `<DEPLOYMENT_LOGS_DIR>/<deployment-id>.log`, on the `deployment_logs` volume, never to the database (`app/utils/deployments/logs.py`); the record holds the file's path and size, as `log_uri` and `log_size`. A file stops growing at `DEPLOYMENT_LOG_MAX_BYTES` (10 MiB). A line break in it is `\n` alone, since a build line may hold a carriage return. Deleting a deployment, its application or its project removes the file after the commit.
 
 A client reads the log in one of two ways, both with the same answers: whole lines, and the `next_offset` to read from, in bytes.

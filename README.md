@@ -74,6 +74,8 @@ meanwhile is refused.
 
 Over the API, `POST /applications/{id}/deploy` starts a deployment and answers
 at once with its record, and `GET /deployments/{id}` shows how far it has come.
+`GET /deployments?org_id=<id>` lists every deployment of an organization's
+applications, newest first, each with the names of its application and project.
 `GET /deployments/{id}/logs?offset=N` returns the lines of its log after byte
 `N`, starting from 0: each answer gives the `next_offset` to ask from next, and
 says when the log is `complete`. To watch a build as it runs, open a WebSocket

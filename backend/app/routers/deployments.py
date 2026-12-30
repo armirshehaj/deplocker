@@ -16,7 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
 from app.models.deployments import DeploymentModel
-from app.schemas.deployments import DeploymentLogResponse, DeploymentResponse
+from app.schemas.deployments import (
+    DeploymentListItem,
+    DeploymentLogResponse,
+    DeploymentResponse,
+)
 from app.schemas.organizations import OrganizationRole
 from app.services.deployment import (
     DeploymentFinishedError,
@@ -27,7 +31,10 @@ from app.utils.auth.shared import get_current_session
 from app.utils.deployments.logs import InvalidLogOffsetError
 from app.utils.deployments.progress import follow_log
 from app.utils.deployments.transitions import TERMINAL_STATUSES
-from app.utils.organizations.membership import get_member_deployment
+from app.utils.organizations.membership import (
+    ensure_organization_member,
+    get_member_deployment,
+)
 from app.utils.organizations.roles import require_role
 from app.utils.websockets.connection import ensure_same_origin, wait_for_disconnect
 
@@ -112,14 +119,19 @@ async def stream_deployment_log(
         disconnected.cancel()
 
 
-@router.get("/", summary="List deployments", response_model=list[DeploymentResponse])
+@router.get(
+    "",
+    summary="List an organization's deployments, newest first",
+    response_model=list[DeploymentListItem],
+)
 async def list_deployments(
+    org_id: uuid.UUID,
     auth_session: dict = Depends(get_current_session),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> Sequence[DeploymentModel]:
-    service = DeploymentService(db_session)
-    all_deployments = await service.get_all_deployments(auth_session["user_id"])
-    return all_deployments
+    await ensure_organization_member(db_session, auth_session["user_id"], org_id)
+
+    return await DeploymentService(db_session).list_organization_deployments(org_id)
 
 
 @router.post(

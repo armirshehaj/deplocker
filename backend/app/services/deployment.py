@@ -3,20 +3,20 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import contains_eager
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.models.applications import ApplicationModel
 from app.models.deployments import IN_PROGRESS_INDEX, DeploymentModel
+from app.models.projects import ProjectModel
 from app.schemas.deployments import LogLine
 from app.utils.database.constraints import violated_constraint
 from app.utils.deployments.logs import read_log, remove_logs
 from app.utils.deployments.transitions import TERMINAL_STATUSES
-from app.utils.organizations.membership import (
-    get_member_deployment,
-    select_member_deployments,
-)
+from app.utils.organizations.membership import get_member_deployment
 
 
 class DeploymentInProgressError(Exception):
@@ -56,8 +56,25 @@ class DeploymentService:
     async def get_deployment(self, user_id: int, id: uuid.UUID) -> DeploymentModel:
         return await get_member_deployment(self.db_session, user_id, id)
 
-    async def get_all_deployments(self, user_id: int) -> Sequence[DeploymentModel]:
-        result = await self.db_session.execute(select_member_deployments(user_id))
+    async def list_organization_deployments(
+        self, organization_id: uuid.UUID
+    ) -> Sequence[DeploymentModel]:
+        """The deployments of an organization's applications, newest first. Of
+        each one's application and project, only the id and name are loaded. The
+        caller has checked that whoever asks belongs to the organization."""
+        result = await self.db_session.execute(
+            select(DeploymentModel)
+            .join(DeploymentModel.application)
+            .join(ApplicationModel.project)
+            .where(ProjectModel.organization_id == organization_id)
+            .order_by(DeploymentModel.started_at.desc())
+            .options(
+                contains_eager(DeploymentModel.application)
+                .load_only(ApplicationModel.id, ApplicationModel.name)
+                .contains_eager(ApplicationModel.project)
+                .load_only(ProjectModel.id, ProjectModel.name)
+            )
+        )
         return result.scalars().all()
 
     async def read_log(

@@ -36,6 +36,24 @@ class DeploymentResponse(BaseModel):
     error_message: str | None = None
 
 
+class DeploymentProject(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class DeploymentApplication(BaseModel):
+    id: uuid.UUID
+    name: str
+    project: DeploymentProject
+
+
+class DeploymentListItem(DeploymentResponse):
+    """A deployment as a list shows it: with the names of its application and
+    project."""
+
+    application: DeploymentApplication
+
+
 class LogLine(BaseModel):
     """A line of a deployment's output, with the time it was written."""
 

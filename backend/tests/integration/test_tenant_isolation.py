@@ -207,8 +207,21 @@ async def test_list_applications_of_foreign_project(
 
 
 @pytest.mark.anyio
+async def test_list_deployments_of_foreign_organization(
+    authenticated_client: AsyncClient,
+    foreign_project: ProjectModel,
+    foreign_deployment: DeploymentModel,
+) -> None:
+    response = await authenticated_client.get(
+        "/deployments", params={"org_id": str(foreign_project.organization_id)}
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
 async def test_list_deployments_leaves_out_foreign_ones(
     authenticated_client: AsyncClient,
+    default_organization_id: uuid.UUID,
     application_create_test: Response,
     foreign_deployment: DeploymentModel,
 ) -> None:
@@ -217,7 +230,9 @@ async def test_list_deployments_leaves_out_foreign_ones(
     )
     assert create_response.status_code == 202
 
-    response = await authenticated_client.get("/deployments/")
+    response = await authenticated_client.get(
+        "/deployments", params={"org_id": str(default_organization_id)}
+    )
     assert response.status_code == 200
     assert [d["id"] for d in response.json()] == [create_response.json()["id"]]
 

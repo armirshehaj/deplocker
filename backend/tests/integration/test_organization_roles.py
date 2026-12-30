@@ -108,6 +108,24 @@ async def test_any_member_can_read(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("role", list(OrganizationRole))
+async def test_any_member_can_list_deployments(
+    authenticated_client: AsyncClient,
+    default_organization_id: uuid.UUID,
+    resources: dict[str, uuid.UUID],
+    assign_role: Callable[[OrganizationRole], Awaitable[None]],
+    role: OrganizationRole,
+) -> None:
+    await assign_role(role)
+
+    response = await authenticated_client.get(
+        "/deployments", params={"org_id": str(default_organization_id)}
+    )
+    assert response.status_code == 200
+    assert [d["id"] for d in response.json()] == [str(resources["deployments"])]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", list(OrganizationRole))
 async def test_any_member_can_deploy(
     authenticated_client: AsyncClient,
     resources: dict[str, uuid.UUID],

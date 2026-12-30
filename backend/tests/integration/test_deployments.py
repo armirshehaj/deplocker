@@ -237,6 +237,130 @@ async def test_a_deployments_times_are_sent_in_utc(
 
 
 @pytest.mark.anyio
+async def test_an_organizations_deployments_are_listed_newest_first(
+    authenticated_client: AsyncClient,
+    default_organization_id: uuid.UUID,
+    application_create_test: Response,
+    application_factory: Callable[..., Awaitable[Response]],
+    test_db_session: AsyncSession,
+    finish_deployment: Callable[[str], Awaitable[None]],
+) -> None:
+    api = application_create_test.json()
+    storefront = (
+        await application_factory(
+            name="Storefront",
+            description="The shop's website.",
+            git_url="https://github.com/deployer/storefront",
+            env_vars={"PAYMENT_KEY": "not-a-real-key"},
+            domain="storefront.deplocker.com",
+        )
+    ).json()
+
+    # Neither the order they are recorded in nor its reverse, with the
+    # applications' deployments interleaved
+    started = [
+        (api, datetime(2026, 12, 30, 10)),
+        (storefront, datetime(2026, 12, 30, 11)),
+        (api, datetime(2026, 12, 30, 12)),
+        (storefront, datetime(2026, 12, 30, 9)),
+    ]
+    for application, started_at in started:
+        deployment_id = await deploy(authenticated_client, application["id"])
+        deployment = await test_db_session.get_one(
+            DeploymentModel, uuid.UUID(deployment_id)
+        )
+        # By hand: now() is the same throughout a test, which is one transaction
+        deployment.started_at = started_at
+        await finish_deployment(deployment_id)
+
+    response = await authenticated_client.get(
+        "/deployments", params={"org_id": str(default_organization_id)}
+    )
+
+    assert response.status_code == 200
+    project = {"id": api["project_id"], "name": "Deplocker"}
+    api_shown = {"id": api["id"], "name": "Deplocker API", "project": project}
+    storefront_shown = {
+        "id": storefront["id"],
+        "name": "Storefront",
+        "project": project,
+    }
+    assert [
+        (deployment["started_at"], deployment["application"])
+        for deployment in response.json()
+    ] == [
+        ("2026-12-30T12:00:00Z", api_shown),
+        ("2026-12-30T11:00:00Z", storefront_shown),
+        ("2026-12-30T10:00:00Z", api_shown),
+        ("2026-12-30T09:00:00Z", storefront_shown),
+    ]
+    assert "env_vars" not in response.text
+
+
+@pytest.mark.anyio
+async def test_a_listed_deployment_that_failed_carries_its_message_and_commit(
+    authenticated_client: AsyncClient,
+    default_organization_id: uuid.UUID,
+    application_create_test: Response,
+    test_db_session: AsyncSession,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    recorded = {
+        "commit_hash": "9c1e4b7a2f8d3e6c5b0a9f8e7d6c5b4a3f2e1d0c",
+        "commit_subject": "Serve the API over HTTPS",
+        "error_message": "The new version exited with status 1",
+    }
+    deployment = await test_db_session.get_one(
+        DeploymentModel, uuid.UUID(deployment_id)
+    )
+    for field, value in recorded.items():
+        setattr(deployment, field, value)
+    deployment.status = DeploymentStatus.FAILED
+    await test_db_session.commit()
+
+    response = await authenticated_client.get(
+        "/deployments", params={"org_id": str(default_organization_id)}
+    )
+
+    assert response.status_code == 200
+    (listed,) = response.json()
+    assert listed["id"] == deployment_id
+    assert listed["status"] == "failed"
+    assert {field: listed[field] for field in recorded} == recorded
+
+
+@pytest.mark.anyio
+async def test_an_organization_lists_none_of_another_ones_deployments(
+    authenticated_client: AsyncClient,
+    default_organization_id: uuid.UUID,
+    application_create_test: Response,
+) -> None:
+    deployment_id = await deploy(
+        authenticated_client, application_create_test.json()["id"]
+    )
+    # The same user owns both organizations
+    created = await authenticated_client.post(
+        "/orgs/create", json={"name": "Second organization"}
+    )
+    assert created.status_code == 200
+
+    listed = {}
+    for organization_id in (str(default_organization_id), created.json()["id"]):
+        response = await authenticated_client.get(
+            "/deployments", params={"org_id": organization_id}
+        )
+        assert response.status_code == 200
+        listed[organization_id] = [item["id"] for item in response.json()]
+
+    assert listed == {
+        str(default_organization_id): [deployment_id],
+        created.json()["id"]: [],
+    }
+
+
+@pytest.mark.anyio
 async def test_a_status_write_based_on_a_stale_read_raises(
     committed_session_factory: async_sessionmaker[AsyncSession],
     committed_deployment_id: uuid.UUID,
