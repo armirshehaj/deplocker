@@ -6,6 +6,7 @@ describe("resolveEndpointConfig", () => {
     ["/applications/42", "GET"],
     ["/applications/42/deploy", "POST"],
     ["/applications?project_id=42", "GET"],
+    ["/deployments?org_id=42", "GET"],
     ["/deployments/42", "GET"],
   ])("finds the method of %s", (path, method) => {
     expect(resolveEndpointConfig(`${API_URL}${path}`).method).toBe(method);

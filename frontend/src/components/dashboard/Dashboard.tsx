@@ -24,7 +24,7 @@ export default function Dashboard() {
     <SidebarProvider>
       <AppSidebar organizations={organizations ?? []} />
 
-      <main className="flex flex-col w-full pr-2">
+      <main className="flex flex-col w-full min-w-0 pr-2">
         <header className="flex items-center gap-2 p-2">
           <SidebarTrigger className="cursor-pointer" />
           <div className="shrink-0 bg-border w-px mr-2 h-4"></div>

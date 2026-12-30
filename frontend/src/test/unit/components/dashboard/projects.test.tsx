@@ -41,6 +41,7 @@ describe("Dashboard", () => {
     stubAPI({
       [`GET /projects?org_id=${organization.id}`]: () => answerList(),
       "POST /projects": () => answerCreation(),
+      [`GET /deployments?org_id=${organization.id}`]: () => Response.json([]),
     });
   });
 

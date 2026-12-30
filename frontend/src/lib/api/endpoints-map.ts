@@ -95,6 +95,9 @@ export const parameteredEndpoints: Record<string, RequestParams> = {
   [`${API_URL}/applications/:id/deploy`]: {
     method: "POST",
   },
+  [`${API_URL}/deployments?org_id=:org_id`]: {
+    method: "GET",
+  },
   [`${API_URL}/deployments/:id`]: {
     method: "GET",
   },
